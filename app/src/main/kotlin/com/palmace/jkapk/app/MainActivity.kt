@@ -32,7 +32,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : Activity() {
@@ -65,6 +64,7 @@ class MainActivity : Activity() {
     private lateinit var etCodeEditor: EditText
     private lateinit var btnBuild: Button
     private lateinit var btnCancel: Button
+    private lateinit var btnCleanBuild: Button
     private lateinit var btnInstallApk: Button
     private lateinit var tvBuildStatus: TextView
     private lateinit var progressBuild: ProgressBar
@@ -179,6 +179,18 @@ class MainActivity : Activity() {
         etCodeEditor = findViewById(R.id.etCodeEditor)
         btnBuild = findViewById(R.id.btnBuild)
         btnCancel = findViewById(R.id.btnCancel)
+        btnCleanBuild = Button(this).apply {
+            text = "Clean Build"
+        }
+        (btnCancel.parent as? LinearLayout)?.let { parentLayout ->
+            val idx = parentLayout.indexOfChild(btnCancel)
+            if (idx >= 0) {
+                parentLayout.addView(btnCleanBuild, idx + 1)
+            } else {
+                parentLayout.addView(btnCleanBuild)
+            }
+        }
+
         btnInstallApk = findViewById(R.id.btnInstallApk)
         tvBuildStatus = findViewById(R.id.tvBuildStatus)
         progressBuild = findViewById(R.id.progressBuild)
@@ -238,6 +250,39 @@ class MainActivity : Activity() {
                 startForegroundService(serviceIntent)
             } else {
                 startService(serviceIntent)
+            }
+        }
+
+        btnCleanBuild.setOnClickListener {
+            val ws = activeWorkspace
+            if (ws == null) {
+                Toast.makeText(this, "Selecciona o crea un proyecto primero", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val baseDir: File = ws.rootDir
+            tvBuildStatus.text = "Estado: Limpiando carpeta build..."
+            uiScope.launch {
+                val targets = listOf<File>(
+                    File(baseDir, "build"),
+                    File(baseDir, ".jkapk"),
+                    File(baseDir, "work")
+                )
+                var deletedDirs = 0
+                targets.forEach { dir ->
+                    if (dir.exists()) {
+                        dir.deleteRecursively()
+                        deletedDirs++
+                    }
+                }
+                baseDir.listFiles()?.filter { f -> f.isDirectory && f.name.startsWith("build") }?.forEach { extra ->
+                    extra.deleteRecursively()
+                    deletedDirs++
+                }
+                val finalCount = deletedDirs
+                runOnUiThread {
+                    tvBuildStatus.text = "Estado: Clean Build listo ($finalCount carpeta(s) eliminada(s))"
+                    Toast.makeText(this@MainActivity, "Clean Build completado", Toast.LENGTH_SHORT).show()
+                }
             }
         }
 

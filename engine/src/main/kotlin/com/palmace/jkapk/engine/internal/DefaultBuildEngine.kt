@@ -102,7 +102,8 @@ internal class DefaultBuildEngine(
             val failedStage = when (t) {
                 is com.palmace.jkapk.engine.internal.stage.Aapt2UnavailableException -> BuildStage.RESOURCES
                 is com.palmace.jkapk.engine.internal.stage.Aapt2ExecutionException -> BuildStage.RESOURCES
-                else -> BuildStage.RESOLVE
+                is com.palmace.jkapk.engine.internal.stage.KotlinCompilationException -> BuildStage.KOTLIN
+                else -> diagnostics.lastOrNull()?.stage ?: BuildStage.KOTLIN
             }
             val failureDiag = BuildDiagnostic(
                 severity = Severity.ERROR,

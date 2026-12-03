@@ -1,5 +1,7 @@
 package com.palmace.jkapk.app
 
+import kotlin.jvm.JvmName
+
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -37,6 +39,20 @@ class JkapkApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        appInstance = this
+        installCrashHandler()
+        installMainDispatcher()
+        exportLogsToDownload(this)
+
+
+
+        try {
+            Class.forName("com.palmace.jkapk.app.coroutines.AndroidMainDispatcherFactory")
+            android.util.Log.i("JkapkApplication", "AndroidMainDispatcherFactory cargada manualmente")
+        } catch (e: Throwable) {
+            android.util.Log.e("JkapkApplication", "Error cargando AndroidMainDispatcherFactory: ${e.message}", e)
+        }
+
         android.widget.Toast.makeText(this, "JkapkApplication.onCreate ejecutado", android.widget.Toast.LENGTH_SHORT).show()
         // Copiar kotlin-stdlib.jar desde assets a cacheDir
         val stdlibAsset = "kotlin-stdlib.jar"
@@ -94,6 +110,19 @@ class JkapkApplication : Application() {
             android.util.Log.i("JkapkApplication", "Compilador copiado OK: ${compilerTarget.absolutePath} (${compilerTarget.length()} bytes)")
         }
 
+        val composePluginAsset = "compose-compiler-plugin.jar"
+        val composePluginTarget = File(cacheDir, composePluginAsset)
+        try {
+            assets.open(composePluginAsset).use { input ->
+                composePluginTarget.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            android.util.Log.i("JkapkApplication", "Plugin Compose copiado OK: ${composePluginTarget.absolutePath} (${composePluginTarget.length()} bytes)")
+        } catch (e: Exception) {
+            android.util.Log.w("JkapkApplication", "No se pudo copiar el plugin de Compose: ${e.message}")
+        }
+
         instance = this
 
         toolchainPaths = ToolchainPaths.fromContext(this)
@@ -110,9 +139,18 @@ class JkapkApplication : Application() {
 
     private fun createBuildEngine(): BuildEngine {
         val engineClass = Class.forName("com.palmace.jkapk.engine.internal.DefaultBuildEngine")
-        val ctor = engineClass.getDeclaredConstructor()
-        ctor.isAccessible = true
-        return ctor.newInstance() as BuildEngine
+        val sink: (String, String, String) -> Unit = { level, tag, msg ->
+            appendLog("$tag/$level", msg)
+        }
+        return try {
+            val ctor = engineClass.getDeclaredConstructor(Function3::class.java)
+            ctor.isAccessible = true
+            ctor.newInstance(sink) as BuildEngine
+        } catch (_: Throwable) {
+            val ctor = engineClass.getDeclaredConstructor()
+            ctor.isAccessible = true
+            ctor.newInstance() as BuildEngine
+        }
     }
 
     fun prepareApkForInstall(sourceApk: File): File {
@@ -146,58 +184,147 @@ class JkapkApplication : Application() {
             setDataAndType(apkUri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+    }
+
+    }
+
+    private fun installMainDispatcher() {
+        try {
+            val factory = com.palmace.jkapk.app.coroutines.AndroidMainDispatcherFactory()
+            val createMethod = factory.javaClass.getMethod("createDispatcher", List::class.java)
+            val realMain = createMethod.invoke(factory, emptyList<Any>())
+            val loaderCls = Class.forName("kotlinx.coroutines.internal.MainDispatcherLoader")
+            val field = loaderCls.getDeclaredField("dispatcher")
+            field.isAccessible = true
+            try {
+                val accessFlagsField = java.lang.reflect.Field::class.java.getDeclaredField("accessFlags")
+                accessFlagsField.isAccessible = true
+                accessFlagsField.setInt(field, accessFlagsField.getInt(field) and java.lang.reflect.Modifier.FINAL.inv())
+            } catch (_: Throwable) {
+            }
+            try {
+                field.set(null, realMain)
+            } catch (_: Throwable) {
+                val unsafeCls = Class.forName("sun.misc.Unsafe")
+                val unsafeField = unsafeCls.getDeclaredField("theUnsafe")
+                unsafeField.isAccessible = true
+                val unsafe = unsafeField.get(null)
+                val base = unsafeCls.getMethod("staticFieldBase", java.lang.reflect.Field::class.java).invoke(unsafe, field)
+                val offset = unsafeCls.getMethod("staticFieldOffset", java.lang.reflect.Field::class.java).invoke(unsafe, field)
+                unsafeCls.getMethod("putObject", Any::class.java, Long::class.javaPrimitiveType, Any::class.java)
+                    .invoke(unsafe, base, offset, realMain)
+            }
+            appendLog("MainDispatcher", "MainDispatcherLoader.dispatcher instalado: ${realMain?.javaClass?.name}")
+        } catch (e: Throwable) {
+            appendLog("MainDispatcher", "Error instalando MainDispatcherLoader.dispatcher: ${e.message}")
+        }
+    }
+
+    private fun installCrashHandler() {
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val rt = Runtime.getRuntime()
+                val nativeMb = android.os.Debug.getNativeHeapAllocatedSize() / (1024 * 1024)
+                val memInfo = "Heap: max=${rt.maxMemory() / 1048576}MB, total=${rt.totalMemory() / 1048576}MB, free=${rt.freeMemory() / 1048576}MB, native=${nativeMb}MB"
+                val ts = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
+                val report = "=== UNCAUGHT CRASH ($ts) ===\nHilo: ${thread.name}\n$memInfo\n\n${throwable.stackTraceToString()}\n"
+                val crashFile = java.io.File(filesDir, "jkapk_crash.txt")
+                crashFile.writeText(report)
+                appendLog("CRASH", "Excepcion en hilo ${thread.name}: ${throwable::class.java.name}: ${throwable.message}")
+                exportLogsToDownload(this)
+            } catch (_: Throwable) {
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
         }
     }
 
     companion object {
-        lateinit var instance: JkapkApplication
-            private set
-    }
-}
+        @Volatile
+        private var appInstance: JkapkApplication? = null
 
-class ApkStreamProvider : android.content.ContentProvider() {
-    override fun onCreate(): Boolean = true
+        @get:JvmName("obtainInstance")
+        @JvmStatic
+        var instance: JkapkApplication
+            get() = appInstance ?: throw IllegalStateException("JkapkApplication not initialized")
+            set(value) { appInstance = value }
 
-    private fun resolveApkFile(uri: Uri): File {
-        val name = uri.lastPathSegment?.takeIf { it.isNotBlank() && !it.contains("..") }
-            ?: throw IllegalArgumentException("URI de APK inválida: $uri")
-        val ctx = context ?: throw IllegalStateException("Context no disponible")
-        val staged = File(File(ctx.cacheDir, "apk-install"), name)
-        require(staged.exists() && staged.isFile) { "APK no encontrado en staging: ${staged.absolutePath}" }
-        return staged
-    }
+        @JvmStatic
+        fun getInstance(): JkapkApplication? = appInstance
 
-    override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor {
-        val file = resolveApkFile(uri)
-        return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
-    }
-
-    override fun query(
-        uri: Uri,
-        projection: Array<out String>?,
-        selection: String?,
-        selectionArgs: Array<out String>?,
-        sortOrder: String?
-    ): android.database.Cursor? {
-        val file = resolveApkFile(uri)
-        val cols = projection ?: arrayOf(
-            android.provider.OpenableColumns.DISPLAY_NAME,
-            android.provider.OpenableColumns.SIZE
-        )
-        val cursor = android.database.MatrixCursor(cols, 1)
-        val row = cols.map { col ->
-            when (col) {
-                android.provider.OpenableColumns.DISPLAY_NAME -> file.name
-                android.provider.OpenableColumns.SIZE -> file.length()
-                else -> null
+        @JvmStatic
+        @Synchronized
+        fun appendLog(tag: String, message: String) {
+            val ctx = appInstance ?: return
+            try {
+                val ts = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
+                val line = "[$ts] [$tag] $message\n"
+                val logFile = java.io.File(ctx.filesDir, "jkapk_build.log")
+                java.io.FileOutputStream(logFile, true).use { fos ->
+                    fos.write(line.toByteArray(Charsets.UTF_8))
+                    fos.flush()
+                    try {
+                        fos.fd.sync()
+                    } catch (_: Throwable) {
+                    }
+                }
+            } catch (_: Throwable) {
             }
         }
-        cursor.addRow(row)
-        return cursor
-    }
 
-    override fun getType(uri: Uri): String = "application/vnd.android.package-archive"
-    override fun insert(uri: Uri, values: android.content.ContentValues?): Uri? = null
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
-    override fun update(uri: Uri, values: android.content.ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+        @JvmStatic
+        fun exportLogsToDownload(context: android.content.Context? = appInstance): String? {
+            val ctx = context ?: return null
+            return try {
+                val logFile = java.io.File(ctx.filesDir, "jkapk_build.log")
+                val crashFile = java.io.File(ctx.filesDir, "jkapk_crash.txt")
+                val sb = StringBuilder()
+                if (crashFile.exists()) {
+                    sb.append(crashFile.readText(Charsets.UTF_8))
+                    sb.append("\n========================================\n")
+                }
+                if (logFile.exists()) {
+                    val allLines = logFile.readLines(Charsets.UTF_8)
+                    val tailLines = if (allLines.size > 400) allLines.takeLast(400) else allLines
+                    sb.append("=== BUILD LOG (ultimas ${tailLines.size} lineas) ===\n")
+                    tailLines.forEach { sb.append(it).append("\n") }
+                }
+                val content = sb.toString()
+                if (content.isBlank()) return null
+
+                // Escritura directa a /sdcard/Download si es escribible
+                val directDownload = java.io.File("/sdcard/Download/jkapk_last_log.txt")
+                try {
+                    directDownload.parentFile?.mkdirs()
+                    directDownload.writeText(content, Charsets.UTF_8)
+                } catch (_: Throwable) {
+                }
+
+                // Respaldo via MediaStore en Android 10+
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    val resolver = ctx.contentResolver
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Downloads.DISPLAY_NAME, "jkapk_last_log.txt")
+                        put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain")
+                        put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        resolver.openOutputStream(uri, "wt")?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        }
+                        values.clear()
+                        values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    }
+                }
+                directDownload.absolutePath
+            } catch (e: Throwable) {
+                android.util.Log.w("JkapkApplication", "Error exportando logs: ${e.message}")
+                null
+            }
+        }
+    }
 }

@@ -22,7 +22,12 @@ internal class KotlinCompilerStage : BuildStageExecutor<ResolvedClasspath, Resol
     override val stage: BuildStage = BuildStage.KOTLIN
 
     override suspend fun execute(input: ResolvedClasspath, ctx: BuildContext): ResolvedClasspath {
-        ctx.checkCancelled()
+
+        val runtime = Runtime.getRuntime()
+        val maxMb = runtime.maxMemory() / (1024 * 1024)
+        val totalMb = runtime.totalMemory() / (1024 * 1024)
+        val freeMb = runtime.freeMemory() / (1024 * 1024)
+        ctx.log(LogLevel.INFO, "KotlinCompiler", "Heap: max=${maxMb}MB total=${totalMb}MB free=${freeMb}MB (input.jars=${input.jars.size})")
 
         val kotlinFiles = collectFiles(ctx.config.kotlinSourceDirs, "kt")
         val generatedRDirs = listOfNotNull(
@@ -30,7 +35,7 @@ internal class KotlinCompilerStage : BuildStageExecutor<ResolvedClasspath, Resol
             File(ctx.workDir, "generated/source/r").takeIf { it.exists() }
         ).distinctBy { it.absolutePath }
         val rJavaFiles = collectFiles(generatedRDirs, "java")
-        val generatedRKt = generateRKotlinSource(rJavaFiles, File(ctx.workDir, "generated/source/r_kt/GeneratedR.kt"), ctx)
+        val generatedRKtFiles = generateRKotlinSources(rJavaFiles, File(ctx.workDir, "generated/source/r_kt"), ctx)
         val javaFilesForSymbols = collectFiles(ctx.config.javaSourceDirs, "java")
 
         if (kotlinFiles.isEmpty()) {
@@ -61,12 +66,7 @@ var stdlibJar = candidateStdlibFiles.firstOrNull()
 if (stdlibJar == null) {
     try {
         val appCls = Class.forName("com.palmace.jkapk.app.JkapkApplication")
-        val appInst = try {
-                    appCls.getMethod("getInstance").invoke(null)
-                } catch (_: Throwable) {
-                    val comp = appCls.getDeclaredField("Companion").apply { isAccessible = true }.get(null)
-                    comp.javaClass.getMethod("getInstance").invoke(comp)
-                }
+        val appInst = appCls.getMethod("getInstance").invoke(null)
         val assetsObj = appCls.getMethod("getAssets").invoke(appInst)
         val openMethod = assetsObj.javaClass.getMethod("open", String::class.java)
         val assetNames = listOf("kotlin-stdlib.jar", "kotlin-stdlib-1.9.24.jar", "kotlin-stdlib-2.4.21.jar")
@@ -113,12 +113,19 @@ val allJars = if (androidJarFile.exists() && androidJarFile.length() > 0L && and
 
 ctx.log(LogLevel.INFO, "KotlinCompiler", "Classpath: " + allJars.joinToString(":") { it.name })
         val classpath = allJars.joinToString(File.pathSeparator) { it.absolutePath }
-        val allSources = kotlinFiles + javaFilesForSymbols + listOfNotNull(generatedRKt)
+        val allSources = kotlinFiles + javaFilesForSymbols + generatedRKtFiles
 
         val kotlinHomeDir = File(ctx.workDir, "kotlin-home").apply {
             File(this, "lib").mkdirs()
         }
         val homeLibDir = File(kotlinHomeDir, "lib")
+        stdlibJar?.takeIf { it.exists() && it.length() > 1_000_000L }?.let { validStd ->
+            val appCacheStd = File(ctx.config.appCacheDir, "kotlin-stdlib.jar")
+            if (!appCacheStd.exists() || appCacheStd.length() != validStd.length()) {
+                appCacheStd.parentFile?.mkdirs()
+                validStd.copyTo(appCacheStd, overwrite = true)
+            }
+        }
         val candidateStdlibs = listOfNotNull(
             stdlibJar,
             File(ctx.config.appCacheDir, "kotlin-stdlib.jar").takeIf { it.exists() },
@@ -132,7 +139,55 @@ ctx.log(LogLevel.INFO, "KotlinCompiler", "Classpath: " + allJars.joinToString(":
         }
         System.setProperty("kotlin.home", kotlinHomeDir.absolutePath)
 
-        val args = arrayOf(
+        val composePlugin = File(ctx.config.appCacheDir, "compose-compiler-plugin.jar")
+if (!composePlugin.exists() || composePlugin.length() <= 10_000L) {
+    try {
+        val appCls = Class.forName("com.palmace.jkapk.app.JkapkApplication")
+        val appInst = appCls.getMethod("getInstance").invoke(null)
+        val assetsObj = appCls.getMethod("getAssets").invoke(appInst)
+        val openMethod = assetsObj.javaClass.getMethod("open", String::class.java)
+        val tmpPlugin = File(composePlugin.parentFile, "compose-compiler-plugin.jar.tmp")
+        if (tmpPlugin.exists()) tmpPlugin.delete()
+        (openMethod.invoke(assetsObj, "compose-compiler-plugin.jar") as java.io.InputStream).use { inp ->
+            tmpPlugin.outputStream().buffered(65536).use { out -> inp.copyTo(out) }
+        }
+        if (tmpPlugin.length() > 10_000L) {
+            if (composePlugin.exists()) composePlugin.delete()
+            if (!tmpPlugin.renameTo(composePlugin)) {
+                tmpPlugin.copyTo(composePlugin, overwrite = true)
+                tmpPlugin.delete()
+            }
+            ctx.log(LogLevel.INFO, "KotlinCompiler", "Extraido plugin Compose desde assets: ${composePlugin.length()} bytes")
+        } else if (tmpPlugin.exists()) {
+            tmpPlugin.delete()
+        }
+    } catch (ex: Throwable) {
+        ctx.log(LogLevel.WARNING, "KotlinCompiler", "No se pudo extraer compose-compiler-plugin.jar: ${ex.message}")
+    }
+}
+val hasComposeRuntime = allJars.any { jar ->
+            jar.exists() && (
+                jar.name.contains("compose-runtime", ignoreCase = true) ||
+                try {
+                    java.util.zip.ZipFile(jar).use { zf -> zf.getEntry("androidx/compose/runtime/Composer.class") != null }
+                } catch (_: Throwable) {
+                    false
+                }
+            )
+        }
+        val pluginArgs = if (composePlugin.exists() && composePlugin.length() > 10_000L && hasComposeRuntime) {
+            ctx.log(LogLevel.INFO, "KotlinCompiler", "Usando plugin Compose: ${composePlugin.absolutePath} (${composePlugin.length()}B)")
+            arrayOf("-Xplugin=${composePlugin.absolutePath}")
+        } else if (composePlugin.exists() && composePlugin.length() > 10_000L) {
+            ctx.log(LogLevel.WARNING, "KotlinCompiler", "Omitiendo plugin Compose: no se encontro compose-runtime en el classpath")
+            emptyArray()
+        } else {
+            ctx.log(LogLevel.WARNING, "KotlinCompiler", "Plugin Compose ausente en ${composePlugin.absolutePath} (size=${composePlugin.length()})")
+            emptyArray()
+        }
+
+                ctx.log(LogLevel.INFO, "KotlinCompiler", "Paso A: armando args (${allSources.size} fuentes, jars=${allJars.size})")
+val args = arrayOf(
             "-kotlin-home", kotlinHomeDir.absolutePath,
             "-d", outputDir.absolutePath,
             "-classpath", classpath,
@@ -140,6 +195,7 @@ ctx.log(LogLevel.INFO, "KotlinCompiler", "Classpath: " + allJars.joinToString(":
             "-no-reflect",
             "-no-jdk",
             "-jvm-target", "17",
+            *pluginArgs,
             *allSources.map { it.absolutePath }.toTypedArray()
         )
 
@@ -153,7 +209,8 @@ ctx.log(LogLevel.INFO, "KotlinCompiler", "Classpath: " + allJars.joinToString(":
         val errStream = PrintStream(buffer, true, "UTF-8")
 
         // Cargar el compilador desde el JAR extraido en appCacheDir (con diagnostico y respaldo)
-        val compilerJar = File(ctx.config.appCacheDir, "kotlin-compiler-embeddable.jar")
+                  ctx.log(LogLevel.INFO, "KotlinCompiler", "Paso B: localizando kotlin-compiler-embeddable.jar")
+val compilerJar = File(ctx.config.appCacheDir, "kotlin-compiler-embeddable.jar")
         if (!compilerJar.exists() || compilerJar.length() <= 0L) {
             val cacheListing = ctx.config.appCacheDir.listFiles()
                 ?.joinToString(", ") { "${it.name}(${it.length()}B)" }
@@ -181,13 +238,7 @@ ctx.log(LogLevel.INFO, "KotlinCompiler", "Classpath: " + allJars.joinToString(":
             try {
                 if (compilerJar.exists() && compilerJar.length() == 0L) compilerJar.delete()
                 val appCls = Class.forName("com.palmace.jkapk.app.JkapkApplication")
-                val appInst = try {
-                    appCls.getMethod("getInstance").invoke(null)
-                } catch (_: Throwable) {
-                    val compField = appCls.getDeclaredField("Companion").apply { isAccessible = true }
-                    val compObj = compField.get(null)
-                    compObj.javaClass.getMethod("getInstance").invoke(compObj)
-                }
+                val appInst = appCls.getMethod("getInstance").invoke(null)
                 val assetsObj = appCls.getMethod("getAssets").invoke(appInst)
                 val openMethod = assetsObj.javaClass.getMethod("open", String::class.java)
                 val tmpFile = File(compilerJar.parentFile, "kotlin-compiler-embeddable.jar.tmp")
@@ -224,39 +275,108 @@ ctx.log(LogLevel.INFO, "KotlinCompiler", "Classpath: " + allJars.joinToString(":
         }
 
         System.setProperty("jkapk.compiler.jar", compilerJar.absolutePath)
-        val prevContextLoader = Thread.currentThread().contextClassLoader
-        val exitCode = try {
-            val loaderUrls = buildList {
-                stdlibJar?.takeIf { it.exists() && it.length() > 0L }?.let { add(it.toURI().toURL()) }
-                add(compilerJar.toURI().toURL())
-            }.toTypedArray()
-            val classLoader = java.net.URLClassLoader(
-                loaderUrls,
-                this::class.java.classLoader
-            )
-            Thread.currentThread().contextClassLoader = classLoader
-            val compilerClass = classLoader.loadClass("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
-            val compiler = compilerClass.getDeclaredConstructor().newInstance()
-            val execMethod = compilerClass.getMethod(
-                "exec",
-                java.io.PrintStream::class.java,
-                Array<String>::class.java
-            )
-            execMethod.invoke(compiler, errStream, args) as org.jetbrains.kotlin.cli.common.ExitCode
+        ctx.workDir.mkdirs()
+        val reqFile = File(ctx.workDir, "kt_req.properties")
+        val logFile = File(ctx.workDir, "kt_log.txt")
+        val hbFile = File(ctx.workDir, "kt_hb.txt")
+        val outFile = File(ctx.workDir, "kt_out.txt")
+        val exitFile = File(ctx.workDir, "kt_exit.txt")
+        listOf(reqFile, logFile, hbFile, outFile, exitFile).forEach { if (it.exists()) it.delete() }
+
+        fun jarHasBuiltins(f: File?): Boolean {
+            if (f == null || !f.exists() || f.length() < 10_000L) return false
+            return runCatching {
+                java.util.zip.ZipFile(f).use { zf -> zf.getEntry("kotlin/kotlin.kotlin_builtins") != null }
+            }.getOrDefault(false)
+        }
+
+        val effectiveStdlibJar = stdlibJar?.takeIf { jarHasBuiltins(it) }
+        val composePluginCandidate = File(ctx.cacheDir, "compose-compiler-plugin.jar").takeIf { it.exists() && it.length() > 0L }
+            ?: File(ctx.config.appCacheDir, "compose-compiler-plugin.jar").takeIf { it.exists() && it.length() > 0L }
+
+        val props = java.util.Properties().apply {
+            setProperty("compilerJar", compilerJar.absolutePath)
+            setProperty("stdlibJar", effectiveStdlibJar?.absolutePath ?: "")
+            setProperty("pluginJar", composePluginCandidate?.absolutePath ?: "")
+            setProperty("outputDir", outputDir.absolutePath)
+            setProperty("argCount", args.size.toString())
+            args.forEachIndexed { idx, value -> setProperty("arg.$idx", value) }
+        }
+        reqFile.outputStream().use { props.store(it, "JKAPK Kotlin Request") }
+        hbFile.writeText(System.currentTimeMillis().toString(), Charsets.UTF_8)
+
+        val exitCodeInt = try {
+            val appCls = Class.forName("com.palmace.jkapk.app.JkapkApplication")
+            val appInst = appCls.getMethod("getInstance").invoke(null)
+            val ctxObj = appCls.getMethod("getApplicationContext").invoke(appInst)
+            val intentCls = Class.forName("android.content.Intent")
+            val intentObj = intentCls.getDeclaredConstructor().newInstance()
+            intentCls.getMethod("setClassName", Class.forName("android.content.Context"), String::class.java)
+                .invoke(intentObj, ctxObj, "com.palmace.jkapk.app.build.KotlinCompilerService")
+            intentCls.getMethod("putExtra", String::class.java, String::class.java)
+                .invoke(intentObj, "extra_work_dir", ctx.workDir.absolutePath)
+
+            val startFg = ctxObj.javaClass.getMethod("startForegroundService", intentCls)
+            startFg.invoke(ctxObj, intentObj)
+            ctx.log(LogLevel.INFO, "KotlinCompiler", "Delegado a servicio :kotlin_compiler en ${ctx.workDir.absolutePath}")
+
+            var lastLogLine = 0
+            var lastHbSeen = System.currentTimeMillis()
+            while (!exitFile.exists()) {
+                ctx.checkCancelled()
+                kotlinx.coroutines.delay(250L)
+
+                if (logFile.exists()) {
+                    val lines = runCatching { logFile.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
+                    if (lines.size > lastLogLine) {
+                        for (idx in lastLogLine until lines.size) {
+                            ctx.log(LogLevel.INFO, "KotlinCompilerService", lines[idx])
+                        }
+                        lastLogLine = lines.size
+                        lastHbSeen = System.currentTimeMillis()
+                    }
+                }
+
+                if (hbFile.exists()) {
+                    val hbTs = runCatching { hbFile.readText(Charsets.UTF_8).trim().toLong() }.getOrDefault(0L)
+                    if (hbTs > 0L && System.currentTimeMillis() - hbTs < 15_000L) {
+                        lastHbSeen = System.currentTimeMillis()
+                    }
+                }
+
+                if (System.currentTimeMillis() - lastHbSeen > 120_000L) {
+                    throw IllegalStateException("Sin respuesta (heartbeat) del proceso :kotlin_compiler")
+                }
+            }
+
+            if (logFile.exists()) {
+                val lines = runCatching { logFile.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
+                for (idx in lastLogLine until lines.size) {
+                    ctx.log(LogLevel.INFO, "KotlinCompilerService", lines[idx])
+                }
+            }
+
+            if (outFile.exists()) {
+                errStream.write(outFile.readBytes())
+                errStream.flush()
+            }
+
+            runCatching { exitFile.readText(Charsets.UTF_8).trim().toInt() }.getOrDefault(1)
         } catch (t: Throwable) {
             errStream.flush()
             val raw = buffer.toString("UTF-8")
+            val causeChain = generateSequence(t as Throwable?) { it.cause }
+                .map { "${it.javaClass.name}: ${it.message}" }
+                .joinToString(" -> ")
+            val stackSnippet = t.stackTraceToString().take(800)
             val diag = BuildDiagnostic(
                 severity = Severity.ERROR,
-                message = "Excepcion del compilador Kotlin: ${t.message}",
+                message = "Excepcion delegando compilacion Kotlin: $causeChain | stack=$stackSnippet",
                 stage = BuildStage.KOTLIN,
                 rawOutput = "$raw\n${t.stackTraceToString()}"
             )
             ctx.diagnostic(diag)
             throw KotlinCompilationException("Kotlin fallo con excepcion", listOf(diag))
-        } finally {
-            Thread.currentThread().contextClassLoader = prevContextLoader
-            errStream.flush()
         }
 
         val rawOutput = buffer.toString("UTF-8")
@@ -265,7 +385,7 @@ ctx.log(LogLevel.INFO, "KotlinCompiler", "Classpath: " + allJars.joinToString(":
 
         val errorCount = diagnostics.count { it.severity == Severity.ERROR }
 
-        if (exitCode.code != 0 || errorCount > 0) {
+        if (exitCodeInt != 0 || errorCount > 0) {
             throw KotlinCompilationException(
                 "Kotlin fallo con $errorCount error(es). Salida: $rawOutput",
                 diagnostics
@@ -364,69 +484,96 @@ internal class KotlinCompilationException(
 
 // Genera un JAR con clases .class para R y sus clases internas (R$id, R$layout, R$string, etc.)
 // evitando que K2JVMCompiler con -no-jdk falle con 'unresolved supertypes: Object' en R.java.
-private fun generateRKotlinSource(rJavaFiles: List<File>, outKt: File, ctx: BuildContext): File? {
+private fun generateRKotlinSources(rJavaFiles: List<File>, outDir: File, ctx: BuildContext): List<File> {
     if (rJavaFiles.isEmpty()) {
-        ctx.log(LogLevel.INFO, "KotlinCompiler", "rJavaFiles vacio, omitiendo GeneratedR.kt")
-        return null
+        ctx.log(LogLevel.INFO, "KotlinCompiler", "rJavaFiles vacio, omitiendo R.kt")
+        return emptyList()
     }
     return try {
-        val pkgRegex = Regex("""^\s*package\s+([a-zA-Z0-9_.]+)\s*;""", RegexOption.MULTILINE)
-        val innerStartRegex = Regex("""public\s+static\s+(?:final\s+)?class\s+([a-zA-Z0-9_]+)\s*\{""")
-        val intConstRegex = Regex("""public\s+static\s+(?:final\s+)?int\s+([a-zA-Z0-9_]+)\s*=\s*(-?0x[0-9a-fA-F]+|-?\d+)\s*;""")
+        val projectPackage = ctx.config.packageName
+        val pkgRegex = Regex("^\\s*package\\s+([a-zA-Z0-9_.]+)\\s*;", RegexOption.MULTILINE)
+        val innerRegex = Regex("public\\s+static\\s+(?:final\\s+)?class\\s+([a-zA-Z0-9_]+)\\s*\\{")
+        val constRegex = Regex("public\\s+static\\s+(?:final\\s+)?int\\s+([a-zA-Z0-9_]+)\\s*=\\s*(-?0x[0-9a-fA-F]+|-?\\d+)\\s*;")
 
-        val sb = StringBuilder()
-        var addedAny = false
+        val byPkg = linkedMapOf<String, LinkedHashMap<String, LinkedHashMap<String, Int>>>()
 
         for (rFile in rJavaFiles) {
-            val content = rFile.readText(charset = Charsets.UTF_8)
-            val pkg = pkgRegex.find(content)?.groupValues?.get(1) ?: ctx.config.packageName
-            val innerMatches = innerStartRegex.findAll(content).toList()
-            if (innerMatches.isEmpty()) continue
+            val text = rFile.readText(charset = Charsets.UTF_8)
+            val pkg = pkgRegex.find(text)?.groupValues?.get(1)?.takeIf { it.isNotBlank() } ?: projectPackage
+            val pkgMap = byPkg.getOrPut(pkg) { linkedMapOf() }
 
-            sb.append("package ").append(pkg).append("\n\n")
-            sb.append("object R {\n")
+            for (item in innerRegex.findAll(text)) {
+                val clsName = item.groupValues[1]
+                if (clsName == "R") continue
+                val openBraceIdx = text.indexOf('{', item.range.first)
+                if (openBraceIdx == -1) continue
 
-            for ((i, match) in innerMatches.withIndex()) {
-                val innerName = match.groupValues[1]
-                val blockStart = match.range.last + 1
-                val blockEnd = if (i + 1 < innerMatches.size) innerMatches[i + 1].range.first else content.length
-                val block = content.substring(blockStart, blockEnd)
-
-                sb.append("    object ").append(innerName).append(" {\n")
-                for (fm in intConstRegex.findAll(block)) {
-                    val fName = fm.groupValues[1]
-                    val rawVal = fm.groupValues[2]
-                    val parsedVal = try {
-                        if (rawVal.startsWith("0x", ignoreCase = true)) {
-                            java.lang.Long.decode(rawVal).toInt()
-                        } else if (rawVal.startsWith("-0x", ignoreCase = true)) {
-                            -java.lang.Long.decode(rawVal.replaceFirst("-", "")).toInt()
-                        } else {
-                            rawVal.toInt()
+                var depth = 0
+                var closeBraceIdx = -1
+                var pos = openBraceIdx
+                while (pos < text.length) {
+                    val ch = text[pos]
+                    if (ch == '{') depth++
+                    else if (ch == '}') {
+                        depth--
+                        if (depth == 0) {
+                            closeBraceIdx = pos
+                            break
                         }
-                    } catch (_: Throwable) {
-                        0
                     }
-                    sb.append("        const val ").append(fName).append(": Int = ").append(parsedVal).append("\n")
+                    pos++
+                }
+                if (closeBraceIdx <= openBraceIdx) continue
+
+                val block = text.substring(openBraceIdx + 1, closeBraceIdx)
+                val fields = pkgMap.getOrPut(clsName) { linkedMapOf() }
+                for (fm in constRegex.findAll(block)) {
+                    val fName = fm.groupValues[1]
+                    val raw = fm.groupValues[2]
+                    val parsed = try {
+                        if (raw.startsWith("0x", true)) java.lang.Long.decode(raw).toInt()
+                        else if (raw.startsWith("-0x", true)) -java.lang.Long.decode(raw.removePrefix("-")).toInt()
+                        else raw.toInt()
+                    } catch (_: Throwable) { 0 }
+                    fields[fName] = parsed
+                }
+            }
+        }
+
+        if (byPkg.isEmpty()) {
+            ctx.log(LogLevel.WARNING, "KotlinCompiler", "No se encontraron clases internas en R.java")
+            return emptyList()
+        }
+
+        if (outDir.exists()) outDir.deleteRecursively()
+        outDir.mkdirs()
+
+        val generatedFiles = mutableListOf<File>()
+        for ((pkg, clsMap) in byPkg) {
+            val nonEmptyClasses = clsMap.filterValues { it.isNotEmpty() }
+            if (nonEmptyClasses.isEmpty()) continue
+
+            val sb = StringBuilder()
+            sb.append("package ").append(pkg).append("\n\nobject R {\n")
+            for ((clsName, fields) in nonEmptyClasses) {
+                sb.append("    object ").append(clsName).append(" {\n")
+                for ((fName, v) in fields) {
+                    sb.append("        const val ").append(fName).append(": Int = ").append(v).append("\n")
                 }
                 sb.append("    }\n")
             }
+            sb.append("}\n")
 
-            sb.append("}\n\n")
-            addedAny = true
+            val safeName = "R_" + pkg.replace('.', '_') + ".kt"
+            val outFile = File(outDir, safeName)
+            outFile.writeText(sb.toString(), charset = Charsets.UTF_8)
+            generatedFiles.add(outFile)
         }
 
-        if (!addedAny) {
-            ctx.log(LogLevel.WARNING, "KotlinCompiler", "No se encontraron clases internas en R.java")
-            return null
-        }
-
-        outKt.parentFile?.mkdirs()
-        outKt.writeText(sb.toString(), charset = Charsets.UTF_8)
-        ctx.log(LogLevel.INFO, "KotlinCompiler", "Generado GeneratedR.kt (${outKt.length()}B)")
-        outKt
+        ctx.log(LogLevel.INFO, "KotlinCompiler", "Generados ${generatedFiles.size} archivos R_*.kt por paquete")
+        generatedFiles
     } catch (t: Throwable) {
-        ctx.log(LogLevel.WARNING, "KotlinCompiler", "Error generando GeneratedR.kt: ${t.message}")
-        null
+        ctx.log(LogLevel.WARNING, "KotlinCompiler", "Error generando R_*.kt: ${t.message}")
+        emptyList()
     }
 }

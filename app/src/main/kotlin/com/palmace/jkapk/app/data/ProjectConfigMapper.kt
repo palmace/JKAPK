@@ -29,8 +29,10 @@ class ProjectConfigMapper(
             else -> JavaVersion.JAVA_17
         }
 
-        // Usar el androidJar inyectado, o resolverlo por defecto
-        val resolvedAndroidJar = androidJarOverride 
+        // Usar el androidJar inyectado, o resolverlo segun compileSdk
+        val resolvedAndroidJar = androidJarOverride
+            ?: File(toolchainPaths.sdkRootDir, "platforms/android-${workspace.compileSdk}/android.jar")
+                .takeIf { it.exists() && it.length() > 1_000_000L }
             ?: toolchainPaths.defaultAndroidJar
 
         return ProjectConfig(

@@ -65,15 +65,24 @@ internal class Aapt2Stage : BuildStageExecutor<ResolvedClasspath, ResolvedClassp
             runAapt2(compileArgs, ctx, "compile")
         }
 
+        val validAarResources = input.aarResources.filter { dir ->
+            dir.exists() && dir.isDirectory && (dir.walkTopDown().any { it.isFile })
+        }
+        val stagedAarResRoot = File(ctx.workDir, "aar-res-staged").apply { mkdirs() }
         val aarFlatZips = mutableListOf<File>()
-        input.aarResources.forEachIndexed { index, aarRes ->
+        validAarResources.forEachIndexed { index, aarRes ->
             ctx.checkCancelled()
+            val stagedRes = File(stagedAarResRoot, "aar-$index/res")
+            if (stagedRes.exists()) stagedRes.deleteRecursively()
+            stagedRes.parentFile?.mkdirs()
+            aarRes.copyRecursively(stagedRes, overwrite = true)
+
             val aarZip = File(compiledResDir, "aar-$index.zip")
-            ctx.emit(BuildState.ProcessingResources("Compilando recursos de AAR ${index + 1}/${input.aarResources.size}"))
+            ctx.emit(BuildState.ProcessingResources("Compilando recursos de AAR ${index + 1}/${validAarResources.size}"))
             val aarArgs = mutableListOf(
                 aapt2.absolutePath,
                 "compile",
-                "--dir", aarRes.absolutePath,
+                "--dir", stagedRes.absolutePath,
                 "-o", aarZip.absolutePath
             )
             runAapt2(aarArgs, ctx, "compile (aar)")
@@ -94,6 +103,26 @@ internal class Aapt2Stage : BuildStageExecutor<ResolvedClasspath, ResolvedClassp
             throw Aapt2UnavailableException(diag)
         }
 
+        val pkgAttrRegex = Regex("package\\s*=\\s*[\"']([^\"']+)[\"']")
+        val mainPkg = runCatching {
+            pkgAttrRegex.find(ctx.config.manifestFile.readText())?.groupValues?.get(1)
+        }.getOrNull() ?: ctx.config.packageName
+
+        val extraPackages = input.aarManifests
+            .filter { it.exists() }
+            .mapNotNull { mf ->
+                runCatching {
+                    pkgAttrRegex.find(mf.readText())?.groupValues?.get(1)
+                }.getOrNull()
+            }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "android" && it != mainPkg && it.contains('.') }
+            .distinct()
+
+        if (extraPackages.isNotEmpty()) {
+            ctx.log(LogLevel.INFO, "AAPT2", "Extra packages AAR (" + extraPackages.size + "): " + extraPackages.joinToString(":"))
+        }
+
         val linkArgs = mutableListOf(
             aapt2.absolutePath,
             "link",
@@ -103,6 +132,11 @@ internal class Aapt2Stage : BuildStageExecutor<ResolvedClasspath, ResolvedClassp
             "--java", generatedJavaDir.absolutePath,
             "--auto-add-overlay"
         )
+
+        if (extraPackages.isNotEmpty()) {
+            linkArgs.add("--extra-packages")
+            linkArgs.add(extraPackages.joinToString(":"))
+        }
 
         if (compileZip.exists()) {
             linkArgs.add("-R")
@@ -222,7 +256,14 @@ internal class Aapt2Stage : BuildStageExecutor<ResolvedClasspath, ResolvedClassp
 
     private fun prepareExecutableForAndroid(source: File, ctx: BuildContext): File? {
         val inReadOnlyAppLib = source.absolutePath.startsWith("/data/app/")
-        if (!inReadOnlyAppLib && source.canExecute() && passesVersionCheck(source, ctx.nativeLibDir, ctx)) {
+        if (inReadOnlyAppLib) {
+            if (passesVersionCheck(source, ctx.nativeLibDir, ctx)) {
+                ctx.log(LogLevel.INFO, "AAPT2", "Usando binario nativo ejecutable directo en nativeLibDir: ${source.absolutePath}")
+                return source
+            }
+            return null
+        }
+        if (source.canExecute() && passesVersionCheck(source, ctx.nativeLibDir, ctx)) {
             return source
         }
 
@@ -311,7 +352,7 @@ internal class Aapt2Stage : BuildStageExecutor<ResolvedClasspath, ResolvedClassp
         target.setWritable(false, false)
         target.setReadOnly()
         try {
-            val exit = Runtime.getRuntime().exec(arrayOf("chmod", "0444", target.absolutePath)).waitFor()
+            val exit = Runtime.getRuntime().exec(arrayOf("chmod", "0755", target.absolutePath)).waitFor()
             if (exit != 0) {
                 Runtime.getRuntime().exec(arrayOf("chmod", "0755", target.absolutePath)).waitFor()
             }
@@ -321,6 +362,9 @@ internal class Aapt2Stage : BuildStageExecutor<ResolvedClasspath, ResolvedClassp
     }
 
     private fun withNativeLibraryPath(pb: ProcessBuilder, nativeLibDir: File, binDir: File? = null): ProcessBuilder {
+        if (nativeLibDir.isDirectory) {
+            pb.directory(nativeLibDir)
+        }
         val env = pb.environment()
         val paths = mutableListOf<String>()
         if (nativeLibDir.path.isNotBlank()) paths.add(nativeLibDir.absolutePath)
@@ -334,11 +378,111 @@ internal class Aapt2Stage : BuildStageExecutor<ResolvedClasspath, ResolvedClassp
             }
         }
         env["LD_LIBRARY_PATH"] = paths.joinToString(File.pathSeparator)
+        if (nativeLibDir.isDirectory) {
+            val preloadLibs = listOf(
+                "libc++_shared.so",
+                "libz.so.1",
+                "libfmt.so",
+                "libpng16.so",
+                "libexpat.so.1",
+                "libprotobuf.so",
+                "libabsl_log_internal_message.so",
+                "libabsl_hash.so"
+            ).map { File(nativeLibDir, it) }
+                .filter { it.exists() && it.isFile }
+                .joinToString(":") { it.absolutePath }
+            if (preloadLibs.isNotBlank()) {
+                val curPreload = env["LD_PRELOAD"]
+                env["LD_PRELOAD"] = if (curPreload.isNullOrBlank()) preloadLibs else "$preloadLibs:$curPreload"
+            }
+        }
         return pb
     }
 
+    private fun preloadNativeLibsFromDir(nativeLibDir: File, ctx: BuildContext?) {
+        if (!nativeLibDir.isDirectory) return
+        val order = listOf(
+            "libc++_shared.so",
+            "libz.so.1",
+            "libfmt.so",
+            "libpng16.so",
+            "libexpat.so.1",
+            "libutf8_validity.so",
+            "libabsl_spinlock_wait.so",
+            "libabsl_raw_logging_internal.so",
+            "libabsl_log_internal_nullguard.so",
+            "libabsl_log_internal_conditions.so",
+            "libabsl_log_internal_structured_proto.so",
+            "libabsl_log_internal_proto.so",
+            "libabsl_log_internal_format.so",
+            "libabsl_log_internal_globals.so",
+            "libabsl_log_internal_log_sink_set.so",
+            "libabsl_log_internal_check_op.so",
+            "libabsl_log_internal_message.so",
+            "libabsl_log_globals.so",
+            "libabsl_log_sink.so",
+            "libabsl_base.so",
+            "libabsl_city.so",
+            "libabsl_hash.so",
+            "libabsl_int128.so",
+            "libabsl_malloc_internal.so",
+            "libabsl_raw_hash_set.so",
+            "libabsl_strings_internal.so",
+            "libabsl_strings.so",
+            "libabsl_throw_delegate.so",
+            "libabsl_strerror.so",
+            "libabsl_str_format_internal.so",
+            "libabsl_kernel_timeout_internal.so",
+            "libabsl_time_zone.so",
+            "libabsl_time.so",
+            "libabsl_synchronization.so",
+            "libabsl_stacktrace.so",
+            "libabsl_symbolize.so",
+            "libabsl_examine_stack.so",
+            "libabsl_leak_check.so",
+            "libabsl_tracing_internal.so",
+            "libabsl_crc_internal.so",
+            "libabsl_crc32c.so",
+            "libabsl_crc_cord_state.so",
+            "libabsl_cordz_functions.so",
+            "libabsl_cordz_handle.so",
+            "libabsl_cordz_info.so",
+            "libabsl_cord_internal.so",
+            "libabsl_cord.so",
+            "libabsl_exponential_biased.so",
+            "libabsl_hashtablez_sampler.so",
+            "libabsl_status.so",
+            "libabsl_statusor.so",
+            "libprotobuf.so"
+        )
+        for (name in order) {
+            val f = File(nativeLibDir, name)
+            if (f.exists() && f.isFile) {
+                try {
+                    System.load(f.absolutePath)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     private fun passesVersionCheck(aapt2: File, nativeLibDir: File, ctx: BuildContext? = null): Boolean {
+        if (aapt2.name == "libaapt2.so" && File(nativeLibDir, "libaapt2_runner.so").exists()) {
+            val res = Aapt2NativeRunner.run(nativeLibDir, listOf("version"))
+            if (res != null && res.exitCode == 0 && res.output.isNotBlank()) {
+                ctx?.log(LogLevel.INFO, "AAPT2", "Version verificada via runner nativo: ${res.output.lineSequence().firstOrNull()}")
+                return true
+            }
+            val reason = if (res == null) {
+                "Runner nativo devolvio null (${Aapt2NativeRunner.lastLoadError ?: "sin detalle"}) en ${nativeLibDir.absolutePath}"
+            } else {
+                "Runner nativo exit=${res.exitCode}: ${res.output.replace("\n", " / ").take(240)}"
+            }
+            ctx?.log(LogLevel.WARNING, "AAPT2", reason)
+            recordCandidateReason(ctx, aapt2, reason)
+        }
         return try {
+            preloadNativeLibsFromDir(nativeLibDir, ctx)
             val process = withNativeLibraryPath(
                 ProcessBuilder(aapt2.absolutePath, "version"),
                 nativeLibDir,
@@ -370,7 +514,28 @@ internal class Aapt2Stage : BuildStageExecutor<ResolvedClasspath, ResolvedClassp
             false
         }
     }
+    internal fun canUseNativeRunner(ctx: BuildContext): Boolean {
+        return File(ctx.nativeLibDir, "libaapt2.so").exists() &&
+            File(ctx.nativeLibDir, "libaapt2_runner.so").exists()
+    }
+
     private fun runAapt2(args: List<String>, ctx: BuildContext, phaseLabel: String) {
+        if (canUseNativeRunner(ctx) && args.firstOrNull()?.endsWith(".so") == true) {
+            val res = Aapt2NativeRunner.run(ctx.nativeLibDir, args.drop(1))
+            if (res != null) {
+                if (res.exitCode != 0) {
+                    val diag = BuildDiagnostic(
+                        severity = Severity.ERROR,
+                        message = "aapt2 $phaseLabel fallo (exit=${res.exitCode}):\n${res.output}",
+                        stage = BuildStage.RESOURCES,
+                        rawOutput = res.output
+                    )
+                    ctx.diagnostic(diag)
+                    throw Aapt2ExecutionException("aapt2 $phaseLabel fallo", diag)
+                }
+                return
+            }
+        }
         val process = withNativeLibraryPath(
             ProcessBuilder(args),
             ctx.nativeLibDir,

@@ -55,11 +55,55 @@ data class ToolchainPaths(
             return File(baseDir, "download/Jkapkprojects").apply { mkdirs() }
         }
 
+
+        fun resolveAndroidJarForSdk(context: Context, compileSdk: Int): File {
+            val appContext = context.applicationContext
+            val sdkDir = File(appContext.filesDir, "android-sdk")
+            val targetSdk = if (compileSdk > 0) compileSdk else 34
+            val candidatesSdk = listOf(targetSdk, 34, 35, 33).distinct()
+
+            for (sdk in candidatesSdk) {
+                val dest = File(sdkDir, "platforms/android-$sdk/android.jar")
+                if (dest.exists() && dest.length() > 1_000_000L) return dest
+            }
+
+            val dest = File(sdkDir, "platforms/android-$targetSdk/android.jar")
+            dest.parentFile?.mkdirs()
+
+            // 1. Intentar extraer desde assets (android-34.jar o android.jar)
+            for (assetName in listOf("android-$targetSdk.jar", "android-34.jar", "android.jar")) {
+                try {
+                    appContext.assets.open(assetName).use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (dest.exists() && dest.length() > 1_000_000L) return dest
+                } catch (_: Throwable) {
+                    if (dest.exists() && dest.length() == 0L) dest.delete()
+                }
+            }
+
+            // 2. Intentar importar desde /sdcard/Download/
+            val extBase = Environment.getExternalStorageDirectory()
+            if (extBase != null) {
+                for (extName in listOf("Download/android-$targetSdk.jar", "Download/android-34.jar", "Download/android.jar", "download/android-$targetSdk.jar", "download/android-34.jar", "download/android.jar")) {
+                    val extFile = File(extBase, extName)
+                    if (extFile.exists() && extFile.length() > 1_000_000L) {
+                        try {
+                            extFile.copyTo(dest, overwrite = true)
+                            if (dest.exists() && dest.length() > 1_000_000L) return dest
+                        } catch (_: Throwable) {}
+                    }
+                }
+            }
+
+            return dest
+        }
+
         fun fromContext(context: Context): ToolchainPaths {
             val appContext = context.applicationContext
             val nativeDir = File(appContext.applicationInfo.nativeLibraryDir)
             val sdkDir = File(appContext.filesDir, "android-sdk")
-            val fallbackJar = File(sdkDir, "platforms/android-34/android.jar")
+            val fallbackJar = resolveAndroidJarForSdk(appContext, 34)
             val cacheDir = File(appContext.cacheDir, "jkapk-build-cache")
             val projectsDir = resolveDefaultProjectsDir(appContext)
             val filesDir = appContext.filesDir

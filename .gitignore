@@ -22,3 +22,9 @@ android-sdk-tools-static-aarch64.zip
 build-tools/
 platform-tools/
 others/
+
+# Respaldos y archivos temporales sueltos
+*.bak
+*.bak.*
+JavaVersion.*
+androidx.*

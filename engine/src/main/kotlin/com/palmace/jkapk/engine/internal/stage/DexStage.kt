@@ -18,15 +18,8 @@ import com.palmace.jkapk.engine.internal.resolve.ResolvedClasspath
 import java.io.File
 import java.util.zip.ZipInputStream
 
-// Etapa D8: convierte los .class compilados (Kotlin + Java) a .dex.
-// Usa la API programatica de D8 (com.android.tools.r8) sin proceso externo.
-//
-// Entradas:
-//   - programDirs: directorios con .class (workDir/classes/kotlin, /java)
-//   - classpathJars: .jar de dependencias (solo resolucion de tipos)
-//   - androidJar: library file (framework, necesario para desugaring)
-//
-// Salida: workDir/dex/classes.dex (y classes2.dex, etc. si multidex).
+// Etapa D8: convierte los .class compilados (Kotlin + Java) y dependencias a .dex en lotes
+// para evitar picos de memoria (OOM) en dispositivos Android.
 internal class DexStage : BuildStageExecutor<ResolvedClasspath, ResolvedClasspath> {
 
     override val stage: BuildStage = BuildStage.DEX
@@ -34,7 +27,6 @@ internal class DexStage : BuildStageExecutor<ResolvedClasspath, ResolvedClasspat
     override suspend fun execute(input: ResolvedClasspath, ctx: BuildContext): ResolvedClasspath {
         ctx.checkCancelled()
 
-        // Separar jars en program dirs vs classpath jars
         val programDirs = input.jars.filter { it.isDirectory }
         val classpathJars = input.jars.filter { it.isFile && it.extension == "jar" }
 
@@ -50,12 +42,100 @@ internal class DexStage : BuildStageExecutor<ResolvedClasspath, ResolvedClasspat
             return input
         }
 
-        val dexDir = File(ctx.workDir, "dex").apply { mkdirs() }
+                val maxHeapMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
+        val freeHeapMb = Runtime.getRuntime().freeMemory() / (1024 * 1024)
+        ctx.log(LogLevel.INFO, "D8", "Heap actual: libre=${freeHeapMb} MB / max=${maxHeapMb} MB")
 
-        ctx.emit(BuildState.Dexing(1, 1))
+        val dexDir = File(ctx.workDir, "dex").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        val depJars = classpathJars.filter { jarFile ->
+            !jarFile.name.startsWith("kotlin-stdlib") &&
+                jarFile.absolutePath != ctx.config.androidJar.absolutePath
+        }
+
+        val stdlibCandidate = listOfNotNull(
+            classpathJars.firstOrNull { it.name.startsWith("kotlin-stdlib") && !it.name.contains("sources") },
+            File(ctx.workDir, "kotlin-home/lib/kotlin-stdlib.jar"),
+            File(ctx.config.appCacheDir, "kotlin-stdlib.jar"),
+            File(ctx.config.appCacheDir, "kotlin-stdlib-1.9.24.jar"),
+            File("/data/data/com.termux/files/usr/opt/kotlin/lib/kotlin-stdlib.jar")
+        ).firstOrNull { it.exists() && it.length() > 10_000L }
+
+        // Fragmentacion por tamano (~5 MB por lote) como en Omni para evitar picos de RAM
+        val maxBatchBytes = 5L * 1024L * 1024L
+        val batches = mutableListOf<BatchSpec>()
+
+        val firstBatchJars = mutableListOf<File>()
+        var firstBytes = classFiles.sumOf { it.length() }
+        val remainingDepJars = mutableListOf<File>()
+
+        for (jarFile in depJars) {
+            val jarLen = jarFile.length()
+            if (firstBatchJars.isEmpty() || (firstBytes + jarLen <= maxBatchBytes && firstBatchJars.size < 4)) {
+                firstBatchJars.add(jarFile)
+                firstBytes += jarLen
+            } else {
+                remainingDepJars.add(jarFile)
+            }
+        }
+
+        batches.add(
+            BatchSpec(
+                label = "proyecto (${classFiles.size} .class + ${firstBatchJars.size} jar, ~${firstBytes / (1024 * 1024)} MB)",
+                projectClassFiles = classFiles,
+                jars = firstBatchJars
+            )
+        )
+
+        var chunkIdx = 1
+        var currentChunk = mutableListOf<File>()
+        var currentBytes = 0L
+
+        for (jarFile in remainingDepJars) {
+            val jarLen = jarFile.length()
+            if (currentChunk.isNotEmpty() && (currentBytes + jarLen > maxBatchBytes || currentChunk.size >= 4)) {
+                batches.add(
+                    BatchSpec(
+                        label = "deps #$chunkIdx (${currentChunk.size} jar, ~${currentBytes / (1024 * 1024)} MB)",
+                        projectClassFiles = emptyList(),
+                        jars = currentChunk.toList()
+                    )
+                )
+                chunkIdx++
+                currentChunk = mutableListOf()
+                currentBytes = 0L
+            }
+            currentChunk.add(jarFile)
+            currentBytes += jarLen
+        }
+
+        if (currentChunk.isNotEmpty()) {
+            batches.add(
+                BatchSpec(
+                    label = "deps #$chunkIdx (${currentChunk.size} jar, ~${currentBytes / (1024 * 1024)} MB)",
+                    projectClassFiles = emptyList(),
+                    jars = currentChunk.toList()
+                )
+            )
+        }
+
+        if (stdlibCandidate != null) {
+            batches.add(
+                BatchSpec(
+                    label = "stdlib (${stdlibCandidate.name})",
+                    projectClassFiles = emptyList(),
+                    jars = listOf(stdlibCandidate)
+                )
+            )
+        }
+
+        val totalBatches = batches.size
         ctx.log(
             LogLevel.INFO, "D8",
-            "Dexificando ${classFiles.size} .class (classpath: ${classpathJars.size} jar, min-api=${ctx.config.minSdk})"
+            "Dexificando en $totalBatches lotes (classpath: ${classpathJars.size} jar, min-api=${ctx.config.minSdk})"
         )
 
         val diagnostics = mutableListOf<BuildDiagnostic>()
@@ -86,83 +166,103 @@ internal class DexStage : BuildStageExecutor<ResolvedClasspath, ResolvedClasspat
             }
         }
 
-        try {
-            val builder = D8Command.builder(handler)
-                .setMode(CompilationMode.DEBUG)
-                .setMinApiLevel(ctx.config.minSdk)
-                .setOutput(dexDir.toPath(), OutputMode.DexIndexed)
+        val collectedDexFiles = mutableListOf<File>()
+        var nextDexNumber = 1
 
-            // Program data: cada .class individual
-            classFiles.forEach { classFile ->
-                ctx.checkCancelled()
-                builder.addClassProgramData(classFile.readBytes(), Origin.root())
+        batches.forEachIndexed { batchIdx, batch ->
+            ctx.checkCancelled()
+            val currentBatchNum = batchIdx + 1
+            ctx.emit(BuildState.Dexing(currentBatchNum, totalBatches))
+            ctx.log(LogLevel.INFO, "D8", "Lote $currentBatchNum/$totalBatches: ${batch.label}")
+
+            val batchOutDir = File(ctx.workDir, "dex_batch_$batchIdx").apply {
+                deleteRecursively()
+                mkdirs()
             }
 
-            // Classpath: jars de dependencias (resolucion) + dexificacion de kotlin-stdlib para runtime
-              if (classpathJars.isNotEmpty()) {
-                  builder.addClasspathFiles(classpathJars.map { it.toPath() })
-              }
+            var batchClassesCount = 0
+            try {
+                val builder = D8Command.builder(handler)
+                    .setMode(CompilationMode.DEBUG)
+                    .setMinApiLevel(ctx.config.minSdk)
+                    .setOutput(batchOutDir.toPath(), OutputMode.DexIndexed)
 
-              val stdlibCandidate = listOfNotNull(
-                  classpathJars.firstOrNull { it.name.startsWith("kotlin-stdlib") && !it.name.contains("sources") },
-                  File(ctx.workDir, "kotlin-home/lib/kotlin-stdlib.jar"),
-                  File(ctx.config.appCacheDir, "kotlin-stdlib.jar"),
-                  File(ctx.config.appCacheDir, "kotlin-stdlib-1.9.24.jar"),
-                  File("/data/data/com.termux/files/usr/opt/kotlin/lib/kotlin-stdlib.jar")
-              ).firstOrNull { it.exists() && it.length() > 10_000L }
+                if (classpathJars.isNotEmpty()) {
+                    builder.addClasspathFiles(classpathJars.map { it.toPath() })
+                }
 
-              if (stdlibCandidate != null) {
-                  ctx.log(LogLevel.INFO, "D8", "Incluyendo stdlib en dex: ${stdlibCandidate.name} (${stdlibCandidate.length()}B)")
-                  var stdlibClassesAdded = 0
-                  ZipInputStream(stdlibCandidate.inputStream().buffered(32768)).use { zis ->
-                      while (true) {
-                          ctx.checkCancelled()
-                          val entry = zis.nextEntry ?: break
-                          if (!entry.isDirectory && entry.name.endsWith(".class") && !entry.name.endsWith("module-info.class") && !entry.name.contains("/module-info.class")) {
-                              val bytes = zis.readBytes()
-                              if (bytes.size >= 4) {
-                                  builder.addClassProgramData(bytes, Origin.root())
-                                  stdlibClassesAdded++
-                              }
-                          }
-                          zis.closeEntry()
-                      }
-                  }
-                  ctx.log(LogLevel.INFO, "D8", "Anadidas $stdlibClassesAdded clases de stdlib al programa DEX")
-              } else {
-                  ctx.log(LogLevel.WARNING, "D8", "No se encontro kotlin-stdlib.jar para incluir en DEX")
-              }
+                batch.projectClassFiles.forEach { classFile ->
+                    ctx.checkCancelled()
+                    builder.addClassProgramData(classFile.readBytes(), Origin.root())
+                    batchClassesCount++
+                }
 
-              // Library files: android.jar (framework)
-            val androidJar = ctx.config.androidJar
-            if (androidJar.exists()) {
-                builder.addLibraryFiles(androidJar.toPath())
-            } else {
-                ctx.log(
-                    LogLevel.WARNING, "D8",
-                    "android.jar no existe en ${androidJar.absolutePath}, " +
-                        "el desugaring puede fallar"
+                batch.jars.forEach { jarFile ->
+                    ctx.checkCancelled()
+                    try {
+                        ZipInputStream(jarFile.inputStream().buffered(32768)).use { zis ->
+                            while (true) {
+                                val entry = zis.nextEntry ?: break
+                                if (!entry.isDirectory &&
+                                    entry.name.endsWith(".class") &&
+                                    !entry.name.endsWith("module-info.class") &&
+                                    !entry.name.contains("/module-info.class")
+                                ) {
+                                    val bytes = zis.readBytes()
+                                    if (bytes.size >= 4) {
+                                        builder.addClassProgramData(bytes, Origin.root())
+                                        batchClassesCount++
+                                    }
+                                }
+                                zis.closeEntry()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        ctx.log(LogLevel.WARNING, "D8", "Error leyendo jar ${jarFile.name}: ${e.message}")
+                    }
+                }
+
+                val androidJar = ctx.config.androidJar
+                if (androidJar.exists()) {
+                    builder.addLibraryFiles(androidJar.toPath())
+                }
+
+                if (batchClassesCount > 0) {
+                    D8.run(builder.build())
+                }
+            } catch (t: Throwable) {
+                val diag = BuildDiagnostic(
+                    severity = Severity.ERROR,
+                    message = "D8 fallo en lote $currentBatchNum/$totalBatches (${batch.label}): ${t.message}",
+                    stage = BuildStage.DEX,
+                    rawOutput = t.stackTraceToString()
                 )
+                diagnostics.add(diag)
+                ctx.diagnostic(diag)
+                throw DexExecutionException("D8 fallo en lote $currentBatchNum/$totalBatches", diag)
             }
 
-            D8.run(builder.build())
-        } catch (t: Throwable) {
-            val diag = BuildDiagnostic(
-                severity = Severity.ERROR,
-                message = "D8 fallo: ${t.message}",
-                stage = BuildStage.DEX,
-                rawOutput = t.stackTraceToString()
-            )
-            diagnostics.add(diag)
-            ctx.diagnostic(diag)
-            throw DexExecutionException("D8 fallo", diag)
+            val batchDexList = batchOutDir.listFiles { f -> f.isFile && f.extension == "dex" }
+                ?.sortedBy { it.name }
+                ?: emptyList()
+
+            for (dexFile in batchDexList) {
+                val targetName = if (nextDexNumber == 1) "classes.dex" else "classes${nextDexNumber}.dex"
+                val destFile = File(dexDir, targetName)
+                if (destFile.exists()) destFile.delete()
+                if (!dexFile.renameTo(destFile)) {
+                    dexFile.copyTo(destFile, overwrite = true)
+                    dexFile.delete()
+                }
+                collectedDexFiles.add(destFile)
+                nextDexNumber++
+            }
+
+            batchOutDir.deleteRecursively()
+            System.gc()
         }
 
-        val dexFiles = dexDir.listFiles { f -> f.extension == "dex" }
-            ?.sortedBy { it.name }
-            ?: emptyList()
-
-        if (dexFiles.isEmpty()) {
+        if (collectedDexFiles.isEmpty()) {
             val diag = BuildDiagnostic(
                 severity = Severity.ERROR,
                 message = "D8 no genero ningun .dex en ${dexDir.absolutePath}",
@@ -173,12 +273,21 @@ internal class DexStage : BuildStageExecutor<ResolvedClasspath, ResolvedClasspat
             throw DexExecutionException("D8 sin output", diag)
         }
 
-        ctx.log(LogLevel.INFO, "D8", "Generados ${dexFiles.size} .dex: ${dexFiles.joinToString { it.name }}")
-        ctx.emit(BuildState.Dexing(dexFiles.size, dexFiles.size))
+        ctx.log(
+            LogLevel.INFO, "D8",
+            "Generados ${collectedDexFiles.size} .dex en $totalBatches lotes: ${collectedDexFiles.joinToString { it.name }}"
+        )
+        ctx.emit(BuildState.Dexing(totalBatches, totalBatches))
 
-        return input.copy(dexFiles = dexFiles)
+        return input.copy(dexFiles = collectedDexFiles)
     }
 }
+
+private data class BatchSpec(
+    val label: String,
+    val projectClassFiles: List<File>,
+    val jars: List<File>
+)
 
 internal class DexExecutionException(
     message: String,

@@ -15,6 +15,7 @@
     <application
         android:name=".JkapkApplication"
         android:allowBackup="true"
+        android:largeHeap="true"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.JkapkApp">
@@ -28,7 +29,12 @@
             </intent-filter>
         </activity>
 
-        <service
+                <service
+            android:name=".build.KotlinCompilerService"
+            android:exported="false"
+            android:process=":kotlin_compiler"
+            android:foregroundServiceType="dataSync" />
+<service
             android:name=".build.BuildService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

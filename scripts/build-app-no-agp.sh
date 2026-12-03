@@ -52,6 +52,7 @@ fi
 CACHE_JARS_FILE="$OUT_DIR/classpath.txt"
 : > "$CACHE_JARS_FILE"
 printf "%s\n" "$ENGINE_JAR" >> "$CACHE_JARS_FILE"
+
 printf "%s\n" "$ANDROID_JAR" >> "$CACHE_JARS_FILE"
 
 for stdlib_cand in \
@@ -142,6 +143,8 @@ echo "[4/6] Generando classes.dex..."
 D8_BIN="${D8_BIN:-$(command -v d8 || true)}"
 R8_JAR="$(find "$HOME/.gradle/caches/modules-2/files-2.1" -path "*/com.android.tools/r8/*/*.jar" | head -n 1 || true)"
 
+mkdir -p "$CLASSES_DIR/META-INF/services"
+printf '%s\n' "com.palmace.jkapk.app.coroutines.AndroidMainDispatcherFactory" > "$CLASSES_DIR/META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory"
 APP_CLASSES_JAR="$OUT_DIR/app_classes.jar"
 rm -f "$APP_CLASSES_JAR"
 (
@@ -151,7 +154,11 @@ rm -f "$APP_CLASSES_JAR"
     class_files+=("${cf#./}")
   done < <(find . -name "*.class" -print0)
   if [[ ${#class_files[@]} -gt 0 ]]; then
-    jar cf "$APP_CLASSES_JAR" "${class_files[@]}"
+    if [[ -f "META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory" ]]; then
+      jar cf "$APP_CLASSES_JAR" "${class_files[@]}" META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory
+    else
+      jar cf "$APP_CLASSES_JAR" "${class_files[@]}"
+    fi
   else
     echo "ERROR: No se generaron archivos .class en $CLASSES_DIR" >&2
     exit 1
@@ -159,12 +166,26 @@ rm -f "$APP_CLASSES_JAR"
 )
 
 DEX_INPUTS=("$APP_CLASSES_JAR" "$ENGINE_JAR")
+if [[ -n "$R8_JAR" && -f "$R8_JAR" ]]; then
+  DEX_INPUTS+=("$R8_JAR")
+fi
+# compose-compiler-plugin.jar va solo en assets, no en classes*.dex
 while IFS= read -r jar_line; do
   case "$jar_line" in
-    "$ENGINE_JAR"|"$ANDROID_JAR") ;;
+    "$ENGINE_JAR"|"$ANDROID_JAR"|*kotlin-compiler-embeddable*|*compose-compiler-plugin*|*/r8-*.jar) ;;
     *) DEX_INPUTS+=("$jar_line") ;;
   esac
 done < "$CACHE_JARS_FILE"
+
+DEDUP_DEX_INPUTS=()
+declare -A SEEN_DEX=()
+for dex_item in "${DEX_INPUTS[@]}"; do
+  if [[ -n "$dex_item" && -f "$dex_item" && -z "${SEEN_DEX[$dex_item]:-}" ]]; then
+    SEEN_DEX["$dex_item"]=1
+    DEDUP_DEX_INPUTS+=("$dex_item")
+  fi
+done
+DEX_INPUTS=("${DEDUP_DEX_INPUTS[@]}")
 
 if [[ -n "$D8_BIN" ]]; then
   "$D8_BIN" --min-api 26 --lib "$ANDROID_JAR" --output "$DEX_DIR" "${DEX_INPUTS[@]}"
@@ -199,6 +220,15 @@ if [[ -n "$ZIPALIGN_BIN" ]]; then
   APK_TO_SIGN="$ALIGNED_APK"
 fi
 
+if [[ -f "$CLASSES_DIR/META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory" ]]; then
+  for _apk in "$OUT_DIR/jkapk-app-unsigned.apk" "$OUT_DIR/jkapk-app-aligned.apk" "$OUT_DIR/jkapk-app-debug.apk"; do
+    if [[ -f "$_apk" ]]; then
+      (
+        cd "$CLASSES_DIR" &&         (zip -q "$_apk" META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory 2>/dev/null || jar uf "$_apk" META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory 2>/dev/null || true)
+      )
+    fi
+  done
+fi
 echo "[6/6] Firmando APK..."
 if [[ ! -f "$KEYSTORE_FILE" ]]; then
   keytool -genkeypair \
@@ -231,11 +261,9 @@ else
   exit 1
 fi
 
-for dest_dir in "/sdcard/download/jkapk-APK" "/sdcard/Download/jkapk-APK"; do
-  mkdir -p "$dest_dir"
-  cp -f "$SIGNED_APK" "$dest_dir/jkapk-app-debug.apk"
-  echo "APK copiado a: $dest_dir/jkapk-app-debug.apk"
-done
+# Copiar solo a /sdcard/Download (sin subcarpetas, sin duplicados)
+cp -f "$SIGNED_APK" "/sdcard/Download/jkapk-app-debug.apk"
+echo "APK copiado a: /sdcard/Download/jkapk-app-debug.apk"
 echo "APK listo en: $SIGNED_APK"
 
 cp -f "$SIGNED_APK" "/sdcard/Download/jkapk-app-debug.apk" 2>/dev/null || true
