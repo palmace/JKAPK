@@ -169,6 +169,17 @@
                         android:text="Importar SDK"
                         app:cornerRadius="12dp" />
                 </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnLibraryDosageMode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_violet_gradient"
+                    android:text="Librerías: Solo local (libs/)"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="@null"
+                    app:cornerRadius="12dp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -290,6 +301,17 @@
                         android:text="Cancelar"
                         app:cornerRadius="12dp" />
                 </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBuildMode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_violet_gradient"
+                    android:text="Build: Solo cambios recientes"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="@null"
+                    app:cornerRadius="12dp" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnInstallApk"

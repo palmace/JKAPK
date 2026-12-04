@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.os.IBinder
+import android.content.res.ColorStateList
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -21,7 +22,9 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import com.palmace.jkapk.app.build.BuildService
+import com.palmace.jkapk.app.domain.LibraryMode
 import com.palmace.jkapk.app.domain.ProjectLanguage
+import com.palmace.jkapk.engine.BuildMode
 import com.palmace.jkapk.app.domain.ProjectWorkspace
 import com.palmace.jkapk.app.ui.editor.CodeEditorController
 import com.palmace.jkapk.engine.BuildDiagnostic
@@ -45,6 +48,7 @@ class MainActivity : Activity() {
 
     private val editorController = CodeEditorController()
     private var activeWorkspace: ProjectWorkspace? = null
+    private var selectedBuildMode: BuildMode = BuildMode.RECENT_CHANGES
     private var boundService: BuildService? = null
     private var isBound: Boolean = false
     private var awaitingStoragePermission: Boolean = false
@@ -60,6 +64,8 @@ class MainActivity : Activity() {
     private lateinit var btnPickFile: Button
     private lateinit var btnSaveFile: Button
     private lateinit var btnImportAndroidJar: Button
+    private lateinit var btnLibraryDosageMode: Button
+    private lateinit var btnBuildMode: Button
     private lateinit var tvActiveFile: TextView
     private lateinit var etCodeEditor: EditText
     private lateinit var btnBuild: Button
@@ -208,6 +214,12 @@ class MainActivity : Activity() {
             showProjectsDialog()
         }
         btnImportAndroidJar = findViewById(R.id.btnImportAndroidJar)
+        btnLibraryDosageMode = findViewById(R.id.btnLibraryDosageMode)
+        btnBuildMode = findViewById(R.id.btnBuildMode)
+        applyVioletGradientStyle(btnLibraryDosageMode)
+        applyVioletGradientStyle(btnBuildMode)
+        refreshModeButtons()
+
         btnImportAndroidJar.setOnClickListener {
             importAndroidJar()
         }
@@ -246,11 +258,56 @@ class MainActivity : Activity() {
                 action = BuildService.ACTION_START_BUILD
                 putExtra(BuildService.EXTRA_PROJECT_NAME, ws.name)
             }
+            getSharedPreferences("jkapk_prefs", MODE_PRIVATE)
+                .edit()
+                .putString("build_mode", selectedBuildMode.name)
+                .apply()
+            serviceIntent.putExtra("extra_build_mode", selectedBuildMode.name)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(serviceIntent)
             } else {
                 startService(serviceIntent)
             }
+        }
+
+        btnLibraryDosageMode.setOnClickListener {
+            val ws = activeWorkspace
+            if (ws == null) {
+                Toast.makeText(this, "Crea o selecciona un proyecto primero", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val nextMode = if (ws.libraryMode == LibraryMode.LOCAL_LIBS) {
+                LibraryMode.MAVEN_DOSIFIED
+            } else {
+                LibraryMode.LOCAL_LIBS
+            }
+            val updated = ws.copy(libraryMode = nextMode).apply { saveMetadata() }
+            activeWorkspace = updated
+            refreshModeButtons()
+            Toast.makeText(
+                this,
+                "Modo de librerías: ${nextMode.displayName}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        btnBuildMode.setOnClickListener {
+            selectedBuildMode = if (selectedBuildMode == BuildMode.RECENT_CHANGES) {
+                BuildMode.FULL_REBUILD
+            } else {
+                BuildMode.RECENT_CHANGES
+            }
+            getSharedPreferences("jkapk_prefs", MODE_PRIVATE)
+                .edit()
+                .putString("build_mode", selectedBuildMode.name)
+                .apply()
+            refreshModeButtons()
+            val label = if (selectedBuildMode == BuildMode.RECENT_CHANGES) {
+                "Solo cambios recientes"
+            } else {
+                "Completa desde cero"
+            }
+            Toast.makeText(this, "Modo de compilación: $label", Toast.LENGTH_SHORT).show()
         }
 
         btnCleanBuild.setOnClickListener {
@@ -394,6 +451,7 @@ class MainActivity : Activity() {
     private fun selectProject(workspace: ProjectWorkspace) {
         activeWorkspace = workspace
         tvActiveProject.text = "Proyecto activo: ${workspace.name} (${workspace.packageName})"
+        refreshModeButtons()
         val entries = app.projectScanner.listSourceAndResFiles(workspace)
         val defaultEntry = entries.firstOrNull { it.extension == "kt" || it.extension == "java" }
             ?: entries.firstOrNull()
@@ -558,4 +616,24 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private fun applyVioletGradientStyle(button: Button) {
+        button.setBackgroundResource(R.drawable.bg_violet_gradient)
+        if (button is com.google.android.material.button.MaterialButton) {
+            button.backgroundTintList = null
+        } else {
+            button.backgroundTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
+        }
+    }
+
+    private fun refreshModeButtons() {
+        val libMode = activeWorkspace?.libraryMode ?: LibraryMode.LOCAL_LIBS
+        btnLibraryDosageMode.text = "Librerías: ${libMode.displayName}"
+        val buildLabel = if (selectedBuildMode == BuildMode.RECENT_CHANGES) {
+            "Solo cambios recientes"
+        } else {
+            "Completa desde cero"
+        }
+        btnBuildMode.text = "Build: $buildLabel"
+    }
 }

@@ -2,6 +2,11 @@ package com.palmace.jkapk.app.domain
 
 import java.io.File
 
+enum class LibraryMode(val displayName: String) {
+    LOCAL_LIBS("Solo local (libs/)"),
+    MAVEN_DOSIFIED("Maven dosificado")
+}
+
 enum class ProjectLanguage(val displayName: String) {
     KOTLIN("Kotlin"),
     JAVA("Java")
@@ -14,7 +19,9 @@ data class ProjectWorkspace(
     val language: ProjectLanguage = ProjectLanguage.KOTLIN,
     val minSdk: Int = 24,
     val compileSdk: Int = 34,
-    val javaVersion: Int = 17
+    val javaVersion: Int = 17,
+    val libraryMode: LibraryMode = LibraryMode.LOCAL_LIBS,
+    val dependencies: List<String> = emptyList()
 ) {
     val configFile: File get() = File(rootDir, "jkapk.json")
     val mainDir: File get() = File(rootDir, "src/main")
@@ -34,7 +41,10 @@ data class ProjectWorkspace(
             appendLine("  \"language\": \"${language.name}\",")
             appendLine("  \"minSdk\": $minSdk,")
             appendLine("  \"compileSdk\": $compileSdk,")
-            appendLine("  \"javaVersion\": $javaVersion")
+            appendLine("  \"javaVersion\": $javaVersion,")
+            appendLine("  \"libraryMode\": \"${libraryMode.name}\",")
+            val depsJson = dependencies.joinToString(", ") { "\"${escapeJson(it)}\"" }
+            appendLine("  \"dependencies\": [$depsJson]")
             appendLine("}")
         }
         configFile.writeText(json)
@@ -59,6 +69,13 @@ data class ProjectWorkspace(
                 ProjectLanguage.valueOf(extractString("language", "KOTLIN").uppercase())
             }.getOrDefault(ProjectLanguage.KOTLIN)
 
+            val libraryMode = runCatching {
+                LibraryMode.valueOf(extractString("libraryMode", "LOCAL_LIBS").uppercase())
+            }.getOrDefault(LibraryMode.LOCAL_LIBS)
+
+            val depsMatch = Regex("\"dependencies\"\\s*:\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL).find(raw)?.groupValues?.get(1).orEmpty()
+            val dependencies = Regex("\"([^\"]+)\"").findAll(depsMatch).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+
             return ProjectWorkspace(
                 name = extractString("name", rootDir.name),
                 rootDir = rootDir,
@@ -66,7 +83,9 @@ data class ProjectWorkspace(
                 language = language,
                 minSdk = extractInt("minSdk", 24),
                 compileSdk = extractInt("compileSdk", 34),
-                javaVersion = extractInt("javaVersion", 17)
+                javaVersion = extractInt("javaVersion", 17),
+                libraryMode = libraryMode,
+                dependencies = dependencies
             )
         }
     }

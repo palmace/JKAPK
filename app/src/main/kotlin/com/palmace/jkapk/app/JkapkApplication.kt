@@ -141,6 +141,19 @@ class JkapkApplication : Application() {
         val engineClass = Class.forName("com.palmace.jkapk.engine.internal.DefaultBuildEngine")
         val sink: (String, String, String) -> Unit = { level, tag, msg ->
             appendLog("$tag/$level", msg)
+            if (tag == "Resolve" || tag == "KotlinCompiler" || level.contains("ERR", true) || level.contains("WARN", true)) {
+                runCatching {
+                    val inst = appInstance
+                    if (inst != null && ::buildSessionController.isInitialized) {
+                        inst.buildSessionController.appendLog("[$tag] $msg")
+                    }
+                }
+            }
+            runCatching {
+                val dbgFile = java.io.File("/sdcard/Download/jkapk_build_debug.log")
+                val ts = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
+                dbgFile.appendText("[$ts] [$tag/$level] $msg\n")
+            }
         }
         return try {
             val ctor = engineClass.getDeclaredConstructor(Function3::class.java)
