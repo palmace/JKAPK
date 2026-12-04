@@ -99,6 +99,53 @@ if [[ -f "$M3_AAR_DIR/material-1.12.0.aar" && ! -d "$M3_EXT_DIR/material-1.12.0"
   unzip -qo "$M3_AAR_DIR/material-1.12.0.aar" -d "$M3_EXT_DIR/material-1.12.0"
 fi
 
+# Deduplicacion automatica por artefacto (conserva la version mas alta)
+DEDUP_PY_HELPER="$(python3 - << 'DEDUP_EOF'
+import os, re
+
+raw = os.environ.get("RAW_EXTRA_JARS", "")
+items = [line.strip().rstrip("\\").strip() for line in raw.splitlines() if line.strip().rstrip("\\").strip()]
+
+def ver_key(v):
+    parts = []
+    for tok in re.split(r"[.-]", v):
+        if tok.isdigit():
+            parts.append((0, int(tok), tok))
+        elif tok.startswith("alpha"):
+            parts.append((1, -3, tok))
+        elif tok.startswith("beta"):
+            parts.append((1, -2, tok))
+        elif tok.startswith("rc"):
+            parts.append((1, -1, tok))
+        else:
+            parts.append((1, 0, tok))
+    return tuple(parts)
+
+ver_pat = re.compile(r"^(.*)-(\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)$")
+best, order, other = {}, [], []
+
+for item in items:
+    mm = re.search(r"\$M3_EXT_DIR/([^/]+)/", item)
+    if not mm:
+        if item not in other:
+            other.append(item)
+        continue
+    vm = ver_pat.match(mm.group(1))
+    if not vm:
+        if item not in other:
+            other.append(item)
+        continue
+    art, ver = vm.group(1), vm.group(2)
+    key = "collection" if art in ("collection", "collection-jvm") else art
+    if key not in best or ver_key(ver) >= ver_key(best[key][0]):
+        if key not in best:
+            order.append(key)
+        best[key] = (ver, item)
+
+print("\n".join(other + [best[k][1] for k in order]))
+DEDUP_EOF
+)"
+
 for extra_jar in \
   "$M3_EXT_DIR/appcompat-1.7.0/classes.jar" \
   "$M3_EXT_DIR/appcompat-resources-1.7.0/classes.jar" \
@@ -401,3 +448,22 @@ echo "APK listo en: $SIGNED_APK"
 
 cp -f "$SIGNED_APK" "/sdcard/Download/jkapk-app-debug.apk" 2>/dev/null || true
 mkdir -p "$HOME/storage/downloads" && cp -f "$SIGNED_APK" "$HOME/storage/downloads/jkapk-app-debug.apk" 2>/dev/null || true
+
+# Verificacion automatica de clases criticas de Material 3 / Emoji2 en los DEX
+if [ -f "build/manual-apk/jkapk-app-debug.apk" ]; then
+  python3 - << 'VERIFY_EOF'
+import zipfile
+from pathlib import Path
+
+apk_path = Path("build/manual-apk/jkapk-app-debug.apk")
+with zipfile.ZipFile(apk_path) as zf:
+    dex_names = sorted(n for n in zf.namelist() if n.startswith("classes") and n.endswith(".dex"))
+    all_dex = b"".join(zf.read(n) for n in dex_names)
+
+emoji_cnt = all_dex.count(b"EmojiCompat")
+til_cnt = all_dex.count(b"TextInputLayout")
+print(f"[Verify DEX] EmojiCompat={emoji_cnt} | TextInputLayout={til_cnt} | dex_files={len(dex_names)}")
+if emoji_cnt == 0:
+    raise SystemExit("ERROR: EmojiCompat no encontrado en los DEX del APK.")
+VERIFY_EOF
+fi

@@ -2,6 +2,7 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="jkapk_files" path="." />
     <cache-path name="jkapk_cache" path="." />
+    <cache-path name="staged" path="apk-install/" />
     <external-path name="jkapk_external_root" path="." />
     <external-files-path name="jkapk_external_files" path="." />
 </paths>
