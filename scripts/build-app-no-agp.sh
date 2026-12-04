@@ -90,7 +90,124 @@ else
   done
 fi
 
+M3_AAR_DIR="$OUT_DIR/m3-aars"
+M3_RES_COMPILED="$OUT_DIR/res-m3-compiled"
+M3_EXT_DIR="$OUT_DIR/m3-extracted"
+mkdir -p "$M3_AAR_DIR" "$M3_RES_COMPILED" "$M3_EXT_DIR"
+
+if [[ -f "$M3_AAR_DIR/material-1.12.0.aar" && ! -d "$M3_EXT_DIR/material-1.12.0" ]]; then
+  unzip -qo "$M3_AAR_DIR/material-1.12.0.aar" -d "$M3_EXT_DIR/material-1.12.0"
+fi
+
+for extra_jar in \
+  "$M3_EXT_DIR/appcompat-1.7.0/classes.jar" \
+  "$M3_EXT_DIR/appcompat-resources-1.7.0/classes.jar" \
+  "$M3_EXT_DIR/interpolator-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/core-1.13.1/classes.jar" \
+  "$M3_EXT_DIR/drawerlayout-1.2.0/classes.jar" \
+  "$M3_EXT_DIR/cardview-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/coordinatorlayout-1.2.0/classes.jar" \
+  "$M3_EXT_DIR/constraintlayout-2.1.4/classes.jar" \
+  "$M3_EXT_DIR/collection-1.4.2/jars/collection-jvm-1.4.2.jar" \
+  "$M3_EXT_DIR/vectordrawable-1.2.0/classes.jar" \
+  "$M3_EXT_DIR/emoji2-views-helper-1.4.0/classes.jar" \
+  "$M3_EXT_DIR/emoji2-1.4.0/classes.jar" \
+  "$M3_EXT_DIR/emoji2-emojipicker-1.4.0/classes.jar" \
+  "$M3_EXT_DIR/emoji2-bundled-1.4.0/classes.jar" \
+  "$M3_EXT_DIR/emoji2-views-1.4.0/classes.jar" \
+  "$M3_EXT_DIR/annotation-1.6.0/jars/annotation-1.6.0.jar" \
+  "$M3_EXT_DIR/lifecycle-process-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/startup-runtime-1.1.1/classes.jar" \
+  "$M3_EXT_DIR/activity-1.8.0/classes.jar" \
+  "$M3_EXT_DIR/dynamicanimation-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/annotation-experimental-1.4.0/classes.jar" \
+  "$M3_EXT_DIR/fragment-1.5.4/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-runtime-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/recyclerview-1.2.1/classes.jar" \
+  "$M3_EXT_DIR/resourceinspection-annotation-1.0.1/jars/resourceinspection-annotation-1.0.1.jar" \
+  "$M3_EXT_DIR/transition-1.5.0/classes.jar" \
+  "$M3_EXT_DIR/viewpager2-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/core-ktx-1.13.0/classes.jar" \
+  "$M3_EXT_DIR/cursoradapter-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-viewmodel-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/profileinstaller-1.3.1/classes.jar" \
+  "$M3_EXT_DIR/savedstate-1.2.1/classes.jar" \
+  "$M3_EXT_DIR/vectordrawable-animated-1.1.0/classes.jar" \
+  "$M3_EXT_DIR/versionedparcelable-1.1.1/classes.jar" \
+  "$M3_EXT_DIR/tracing-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/activity-compose-1.8.0/classes.jar" \
+  "$M3_EXT_DIR/activity-ktx-1.8.0/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-viewmodel-savedstate-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/customview-1.1.0/classes.jar" \
+  "$M3_EXT_DIR/constraintlayout-solver-2.0.1/jars/constraintlayout-solver-2.0.1.jar" \
+  "$M3_EXT_DIR/legacy-support-core-utils-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/viewpager-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/loader-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-livedata-core-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-common-2.6.2/jars/lifecycle-common-2.6.2.jar" \
+  "$M3_EXT_DIR/core-common-2.2.0/jars/core-common-2.2.0.jar" \
+  "$M3_EXT_DIR/legacy-support-core-ui-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/transition-ktx-1.5.0/classes.jar" \
+  "$M3_EXT_DIR/core-testing-1.13.0/classes.jar" \
+  "$M3_EXT_DIR/concurrent-futures-1.1.0/jars/concurrent-futures-1.1.0.jar" \
+  "$M3_EXT_DIR/lifecycle-common-java8-2.6.2/jars/lifecycle-common-java8-2.6.2.jar" \
+  "$M3_EXT_DIR/lifecycle-compiler-2.6.2/jars/lifecycle-compiler-2.6.2.jar" \
+  "$M3_EXT_DIR/lifecycle-livedata-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-livedata-core-ktx-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-livedata-ktx-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-reactivestreams-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-reactivestreams-ktx-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-runtime-compose-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-runtime-ktx-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-runtime-testing-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-service-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-viewmodel-compose-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/lifecycle-viewmodel-ktx-2.6.2/classes.jar" \
+  "$M3_EXT_DIR/core-runtime-2.2.0/classes.jar" \
+  "$M3_EXT_DIR/savedstate-ktx-1.2.1/classes.jar" \
+  "$M3_EXT_DIR/runtime-1.0.1/classes.jar" \
+  "$M3_EXT_DIR/runtime-saveable-1.0.1/classes.jar" \
+  "$M3_EXT_DIR/ui-1.0.1/classes.jar" \
+  "$M3_EXT_DIR/documentfile-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/localbroadcastmanager-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/print-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/slidingpanelayout-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/swiperefreshlayout-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/asynclayoutinflater-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/autofill-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/material-1.12.0/classes.jar"
+do
+  if [[ -f "$extra_jar" ]]; then
+    printf "%s\n" "$extra_jar" >> "$CACHE_JARS_FILE"
+  fi
+done
+
 CLASSPATH="$(paste -sd: "$CACHE_JARS_FILE")"
+
+EXTRA_FLAT_ARGS=()
+for extra_res_pair in \
+  "appcompat:$PROJECT_ROOT/app/libs/appcompat-extracted/res" \
+  "appcompat-resources:$M3_EXT_DIR/appcompat-resources-1.6.1/res" \
+  "core:$M3_EXT_DIR/core-1.13.1/res" \
+  "drawerlayout:$M3_EXT_DIR/drawerlayout-1.2.0/res" \
+  "cardview:$M3_EXT_DIR/cardview-1.0.0/res" \
+  "coordinatorlayout:$M3_EXT_DIR/coordinatorlayout-1.2.0/res" \
+  "constraintlayout:$M3_EXT_DIR/constraintlayout-2.1.4/res" \
+  "material112:$M3_EXT_DIR/material-1.12.0/res"
+do
+  tag="${extra_res_pair%%:*}"
+  rdir="${extra_res_pair#*:}"
+  if [[ -d "$rdir" ]]; then
+    out_sub="$M3_RES_COMPILED/$tag"
+    mkdir -p "$out_sub"
+    while IFS= read -r -d '' rfile; do
+      "$AAPT2_BIN" compile -o "$out_sub" "$rfile"
+    done < <(find "$rdir" -type f -print0)
+    while IFS= read -r -d '' ffile; do
+      EXTRA_FLAT_ARGS+=("-R" "$ffile")
+    done < <(find "$out_sub" -name "*.flat" -print0)
+  fi
+done
 
 echo "[2/6] Compilando recursos con aapt2..."
 while IFS= read -r -d '' res_file; do
@@ -114,8 +231,10 @@ rm -f "$LINKED_APK"
   --java "$GEN_SRC" \
   --auto-add-overlay \
   --custom-package "com.palmace.jkapk.app" \
+  --extra-packages "androidx.appcompat.resources:androidx.core:androidx.appcompat:com.google.android.material:androidx.drawerlayout:androidx.cardview:androidx.coordinatorlayout:androidx.constraintlayout" \
   -o "$LINKED_APK" \
-  "${FLAT_RES_ARGS[@]}"
+  "${FLAT_RES_ARGS[@]}" \
+  "${EXTRA_FLAT_ARGS[@]}"
 
 R_JAVA_FILES=()
 while IFS= read -r -d '' rj; do
@@ -166,6 +285,20 @@ rm -f "$APP_CLASSES_JAR"
 )
 
 DEX_INPUTS=("$APP_CLASSES_JAR" "$ENGINE_JAR")
+for _m3_jar in \
+  "$M3_EXT_DIR/appcompat-1.7.0/classes.jar" \
+  "$M3_EXT_DIR/interpolator-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/core-1.13.1/classes.jar" \
+  "$M3_EXT_DIR/drawerlayout-1.2.0/classes.jar" \
+  "$M3_EXT_DIR/cardview-1.0.0/classes.jar" \
+  "$M3_EXT_DIR/coordinatorlayout-1.2.0/classes.jar" \
+  "$M3_EXT_DIR/constraintlayout-2.1.4/classes.jar" \
+  "$M3_EXT_DIR/material-1.12.0/classes.jar"
+do
+  if [[ -f "$_m3_jar" ]]; then
+    DEX_INPUTS+=("$_m3_jar")
+  fi
+done
 if [[ -n "$R8_JAR" && -f "$R8_JAR" ]]; then
   DEX_INPUTS+=("$R8_JAR")
 fi

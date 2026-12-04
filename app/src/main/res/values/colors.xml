@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="md3_primary">#006A60</color>
+    <color name="md3_on_primary">#FFFFFF</color>
+    <color name="md3_primary_container">#74F8E5</color>
+    <color name="md3_on_primary_container">#00201C</color>
+
+    <color name="md3_secondary">#4A635F</color>
+    <color name="md3_on_secondary">#FFFFFF</color>
+    <color name="md3_secondary_container">#CCE8E2</color>
+    <color name="md3_on_secondary_container">#051F1C</color>
+
+    <color name="md3_tertiary">#446179</color>
+    <color name="md3_on_tertiary">#FFFFFF</color>
+    <color name="md3_tertiary_container">#C9E6FF</color>
+
+    <color name="md3_surface">#F7FAF8</color>
+    <color name="md3_surface_container_low">#F0F5F2</color>
+    <color name="md3_surface_container">#E9EFEA</color>
+    <color name="md3_surface_container_high">#E3EAE5</color>
+    <color name="md3_surface_container_highest">#DCE4DE</color>
+    <color name="md3_on_surface">#181D1B</color>
+    <color name="md3_on_surface_variant">#3F4946</color>
+    <color name="md3_outline">#6F7976</color>
+    <color name="md3_outline_variant">#BFC9C5</color>
+
+    <color name="md3_console_bg">#111615</color>
+    <color name="md3_console_fg">#D6EAE4</color>
+</resources>
