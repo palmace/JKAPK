@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private lateinit var tvProjectsRoot: TextView
     private lateinit var etProjectName: EditText
     private lateinit var etPackageName: EditText
+    private lateinit var etProjectPurpose: EditText
     private lateinit var btnCreateKotlin: Button
     private lateinit var btnCreateJava: Button
     private lateinit var tvActiveProject: TextView
@@ -175,6 +176,7 @@ class MainActivity : Activity() {
         tvProjectsRoot = findViewById(R.id.tvProjectsRoot)
         etProjectName = findViewById(R.id.etProjectName)
         etPackageName = findViewById(R.id.etPackageName)
+        etProjectPurpose = findViewById(R.id.etProjectPurpose)
         btnCreateKotlin = findViewById(R.id.btnCreateKotlin)
         btnCreateJava = findViewById(R.id.btnCreateJava)
         tvActiveProject = findViewById(R.id.tvActiveProject)
@@ -427,11 +429,13 @@ class MainActivity : Activity() {
         val rawPkg = etPackageName.text?.toString()?.trim().orEmpty().ifEmpty { "com.palmace.demo" }
 
         runCatching {
+            val rawPurpose = etProjectPurpose.text?.toString()?.trim().orEmpty()
             val workspace = app.templateGenerator.createProject(
                 parentDir = app.projectsDirectory,
                 projectName = rawName,
                 packageName = rawPkg,
-                language = language
+                language = language,
+                purpose = rawPurpose
             )
             selectProject(workspace)
             Toast.makeText(
@@ -461,20 +465,18 @@ class MainActivity : Activity() {
     }
 
     private fun showProjectFilesDialog(workspace: ProjectWorkspace) {
-        val entries = app.projectScanner.listSourceAndResFiles(workspace)
-        if (entries.isEmpty()) {
-            Toast.makeText(this, "No se encontraron archivos en el proyecto", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val labels = entries.map { it.relativePath }.toTypedArray()
-
-        AlertDialog.Builder(this)
-            .setTitle("Archivos del proyecto")
-            .setItems(labels) { _, which ->
-                val chosen = entries.getOrNull(which) ?: return@setItems
-                editorController.openFile(workspace, chosen.file)
-            }
-            .show()
+        val managerUi = com.palmace.jkapk.app.ui.project.AiProjectManagerUi(
+            context = this,
+            scanner = app.projectScanner,
+            onOpenFile = { ws, file -> editorController.openFile(ws, file) },
+            onWorkspaceUpdated = { updatedWs ->
+                activeWorkspace = updatedWs
+                tvActiveProject.text = "Proyecto activo: ${updatedWs.name} (${updatedWs.packageName})"
+                refreshModeButtons()
+            },
+            onLogMessage = { msg -> android.util.Log.i("JKAPK-AI", msg); runOnUiThread { tvLogs.append("\n$msg") } }
+        )
+        managerUi.showTreeAndAiDialog(workspace, technicalMode = false)
     }
 
 

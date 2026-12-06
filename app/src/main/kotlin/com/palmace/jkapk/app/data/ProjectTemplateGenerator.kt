@@ -13,7 +13,8 @@ class ProjectTemplateGenerator {
         language: ProjectLanguage = ProjectLanguage.KOTLIN,
         minSdk: Int = 24,
         compileSdk: Int = 34,
-        javaVersion: Int = 17
+        javaVersion: Int = 17,
+        purpose: String = ""
     ): ProjectWorkspace {
         val sanitizedFolder = projectName.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
         val rootDir = File(parentDir, sanitizedFolder)
@@ -28,7 +29,8 @@ class ProjectTemplateGenerator {
             language = language,
             minSdk = minSdk,
             compileSdk = compileSdk,
-            javaVersion = javaVersion
+            javaVersion = javaVersion,
+            purpose = purpose.trim()
         )
 
         workspace.kotlinDir.mkdirs()
@@ -68,7 +70,7 @@ class ProjectTemplateGenerator {
             <?xml version="1.0" encoding="utf-8"?>
             <resources>
                 <string name="app_name">${escapeXml(workspace.name)}</string>
-                <string name="hello_message">Compilado con JKAPK</string>
+                <string name="hello_message">${'$'}{escapeXml(workspace.purpose.ifBlank { "Compilado con JKAPK" })}</string>
             </resources>
             """.trimIndent() + "\n"
         )
