@@ -22,14 +22,27 @@ internal class KotlinCompilerStage : BuildStageExecutor<ResolvedClasspath, Resol
     override val stage: BuildStage = BuildStage.KOTLIN
 
     override suspend fun execute(input: ResolvedClasspath, ctx: BuildContext): ResolvedClasspath {
+        fun isNbJavacDexJar(f: File): Boolean {
+            val abs = f.absolutePath
+            return f.name.endsWith(".dex.jar") ||
+                abs.contains("/nb_javac_dex/") ||
+                abs.contains("/nb_javac_jars/")
+        }
+
 
         val runtime = Runtime.getRuntime()
         val maxMb = runtime.maxMemory() / (1024 * 1024)
         val totalMb = runtime.totalMemory() / (1024 * 1024)
         val freeMb = runtime.freeMemory() / (1024 * 1024)
-        ctx.log(LogLevel.INFO, "KotlinCompiler", "Heap: max=${maxMb}MB total=${totalMb}MB free=${freeMb}MB (input.jars=${input.jars.size})")
+        ctx.log(LogLevel.INFO, "KotlinCompiler", "Heap: max=${maxMb}MB total=${totalMb}MB free=${freeMb}MB (input.jars=${input.jars.count { !isNbJavacDexJar(it) }})")
 
         val kotlinFiles = collectFiles(ctx.config.kotlinSourceDirs, "kt")
+        if (kotlinFiles.isEmpty()) {
+            ctx.emit(BuildState.CompilingKotlin("(sin archivos)", 0, 0))
+            ctx.log(LogLevel.INFO, "KotlinCompiler", "Sin fuentes Kotlin, saltando")
+            return input
+        }
+
         val generatedRDirs = listOfNotNull(
             input.generatedJavaDir?.takeIf { it.exists() },
             File(ctx.workDir, "generated/source/r").takeIf { it.exists() }
@@ -37,12 +50,7 @@ internal class KotlinCompilerStage : BuildStageExecutor<ResolvedClasspath, Resol
         val rJavaFiles = collectFiles(generatedRDirs, "java")
         val generatedRKtFiles = generateRKotlinSources(rJavaFiles, File(ctx.workDir, "generated/source/r_kt"), ctx)
         val javaFilesForSymbols = collectFiles(ctx.config.javaSourceDirs, "java")
-
-        if (kotlinFiles.isEmpty()) {
-            ctx.emit(BuildState.CompilingKotlin("(sin archivos)", 0, 0))
-            ctx.log(LogLevel.INFO, "KotlinCompiler", "Sin fuentes Kotlin, saltando")
-            return input
-        }
+        System.gc()
 
         val outputDir = File(ctx.workDir, "classes/kotlin").apply { mkdirs() }
 
@@ -96,11 +104,11 @@ if (stdlibJar == null) {
 ctx.log(
     LogLevel.INFO,
     "KotlinCompiler",
-    "stdlibJar=${stdlibJar?.absolutePath ?: "NONE"} (${stdlibJar?.length() ?: 0L}B), inputJars=${input.jars.size}, androidJar=${ctx.config.androidJar.absolutePath} (${ctx.config.androidJar.length()}B)"
+    "stdlibJar=${stdlibJar?.absolutePath ?: "NONE"} (${stdlibJar?.length() ?: 0L}B), inputJars=${input.jars.count { !isNbJavacDexJar(it) }}, androidJar=${ctx.config.androidJar.absolutePath} (${ctx.config.androidJar.length()}B)"
 )
 
 val baseJars = if (stdlibJar != null && stdlibJar !in input.jars) {
-    input.jars + stdlibJar
+    input.jars.filterNot(::isNbJavacDexJar) + stdlibJar
 } else {
     input.jars
 }

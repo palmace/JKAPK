@@ -160,13 +160,20 @@ internal class DependencyResolverStage(
         ).distinct()
     }
 
+    private fun isExcludedRuntimeDexFile(file: File): Boolean {
+        val abs = file.absolutePath
+        return file.name.endsWith(".dex.jar") ||
+            abs.contains("/nb_javac_dex") ||
+            abs.contains("/nb_javac_jars")
+    }
+
     private fun findLocalArtifact(dep: Dependency, searchDirs: List<File>, mavenCacheDir: File): File? {
         val extensions = listOf("aar", "jar")
         var lastErr: String? = null
         val targetNames = extensions.map { ext -> "${dep.artifact}-${dep.version}.$ext" }
 
         val cachedExact = mavenCacheDir.walkTopDown()
-            .filter { it.isFile && it.name in targetNames }
+            .filter { it.isFile && !isExcludedRuntimeDexFile(it) && it.name in targetNames }
             .firstOrNull()
         if (cachedExact != null) return cachedExact
 
@@ -178,7 +185,7 @@ internal class DependencyResolverStage(
                 if (structured.exists() && structured.length() > 0L) return structured
             }
             val directMatch = dir.walkTopDown()
-                .filter { it.isFile && it.name in targetNames && it.length() > 0L }
+                .filter { it.isFile && !isExcludedRuntimeDexFile(it) && it.name in targetNames && it.length() > 0L }
                 .firstOrNull()
             if (directMatch != null) return directMatch
         }

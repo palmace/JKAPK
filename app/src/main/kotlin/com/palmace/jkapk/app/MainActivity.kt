@@ -22,6 +22,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import com.palmace.jkapk.app.build.BuildService
+import com.palmace.jkapk.app.data.ProjectLibsDownloader
 import com.palmace.jkapk.app.domain.LibraryMode
 import com.palmace.jkapk.app.domain.ProjectLanguage
 import com.palmace.jkapk.engine.BuildMode
@@ -286,11 +287,54 @@ class MainActivity : Activity() {
             val updated = ws.copy(libraryMode = nextMode).apply { saveMetadata() }
             activeWorkspace = updated
             refreshModeButtons()
-            Toast.makeText(
-                this,
-                "Modo de librerías: ${nextMode.displayName}",
-                Toast.LENGTH_SHORT
-            ).show()
+
+            if (nextMode == LibraryMode.MAVEN_DOSIFIED) {
+                Toast.makeText(
+                    this,
+                    "Modo: ${nextMode.displayName} (${updated.dependencies.size} dep(s) en jkapk.json)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else if (updated.dependencies.isNotEmpty()) {
+                AlertDialog.Builder(this)
+                    .setTitle("Descargar librerías a libs/")
+                    .setMessage(
+                        "Se detectaron ${updated.dependencies.size} dependencia(s) en el proyecto. " +
+                            "¿Descargarlas directamente en ${updated.libsDir.name}/ para usar modo local?"
+                    )
+                    .setPositiveButton("Descargar a libs/") { _, _ ->
+                        Toast.makeText(
+                            this,
+                            "Descargando ${updated.dependencies.size} librería(s) a ${updated.libsDir.name}/...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        uiScope.launch(Dispatchers.IO) {
+                            val summary = ProjectLibsDownloader.downloadDependenciesToLibs(
+                                workspace = updated,
+                                cacheRoots = listOf(cacheDir, File(cacheDir, "dosified-maven"))
+                            )
+                            runOnUiThread {
+                                val msg = "Listo: ${summary.downloaded.size} bajada(s), " +
+                                    "${summary.skippedExisting.size} ya en libs/, " +
+                                    "${summary.failed.size} sin resolver"
+                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                    .setNegativeButton("Solo cambiar modo") { _, _ ->
+                        Toast.makeText(
+                            this,
+                            "Modo de librerías: ${nextMode.displayName}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    .show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Modo de librerías: ${nextMode.displayName}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
 
         btnBuildMode.setOnClickListener {

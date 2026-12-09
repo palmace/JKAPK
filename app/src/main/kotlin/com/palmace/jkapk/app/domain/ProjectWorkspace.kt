@@ -137,6 +137,69 @@ Reglas técnicas importantes:
                 .replace("\\\"", "\"")
                 .replace("\\\\", "\\")
 
+        private fun detectImplicitDependencies(rootDir: File, currentDeps: List<String>): List<String> {
+            val extras = mutableListOf<String>()
+            val hasAppCompat = currentDeps.any { it.startsWith("androidx.appcompat:appcompat:") }
+            val hasMaterial = currentDeps.any { it.startsWith("com.google.android.material:material:") }
+
+            if (!hasAppCompat || !hasMaterial) {
+                var needsAppCompat = false
+                var needsMaterial = false
+                val scanRoots = listOf(
+                    File(rootDir, "app/src/main"),
+                    File(rootDir, "src/main")
+                ).filter { it.isDirectory }
+
+                for (base in scanRoots) {
+                    for (f in base.walkTopDown()) {
+                        if (!f.isFile) continue
+                        val ext = f.extension.lowercase()
+                        if (ext !in listOf("xml", "java", "kt")) continue
+                        val content = runCatching { f.readText() }.getOrDefault("")
+                        if (!hasAppCompat && !needsAppCompat &&
+                            (content.contains("Theme.AppCompat") ||
+                                content.contains("androidx.appcompat.") ||
+                                content.contains("AppCompatActivity"))
+                        ) {
+                            needsAppCompat = true
+                        }
+                        if (!hasMaterial && !needsMaterial &&
+                            (content.contains("Theme.MaterialComponents") ||
+                                content.contains("Theme.Material3") ||
+                                content.contains("com.google.android.material."))
+                        ) {
+                            needsMaterial = true
+                        }
+                        if ((hasAppCompat || needsAppCompat) && (hasMaterial || needsMaterial)) break
+                    }
+                }
+                if (needsAppCompat) extras.add("androidx.appcompat:appcompat:1.6.1")
+                if (needsMaterial) extras.add("com.google.android.material:material:1.11.0")
+            }
+            return (currentDeps + extras).distinct()
+        }
+
+        private fun extractDependenciesFromGradle(rootDir: File): List<String> {
+            val gradleFiles = listOf(
+                File(rootDir, "app/build.gradle"),
+                File(rootDir, "app/build.gradle.kts"),
+                File(rootDir, "build.gradle"),
+                File(rootDir, "build.gradle.kts")
+            ).filter { it.exists() && it.isFile }
+            val explicit = if (gradleFiles.isEmpty()) {
+                emptyList()
+            } else {
+                val text = gradleFiles.joinToString("\n") { it.readText() }
+                Regex("""(?m)^\s*(?!test|androidTest)(?:implementation|api|compileOnly)\s*\(?["']([a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+:[^"'\s)]+)["']\)?""")
+                    .findAll(text)
+                    .map { it.groupValues[1].trim() }
+                    .filterNot { it.contains('$') }
+                    .distinct()
+                    .toList()
+            }
+            return detectImplicitDependencies(rootDir, explicit)
+        }
+
         private fun inferExternalWorkspace(rootDir: File): ProjectWorkspace? {
             val candidateMains = listOf(
                 File(rootDir, "src/main"),
@@ -202,7 +265,7 @@ Reglas técnicas importantes:
                 compileSdk = targetOrCompileSdk,
                 javaVersion = 17,
                 libraryMode = LibraryMode.LOCAL_LIBS,
-                dependencies = emptyList(),
+                dependencies = extractDependenciesFromGradle(rootDir),
                 purpose = "Proyecto importado automáticamente (${language.displayName})"
             )
             created.saveMetadata()
@@ -231,12 +294,16 @@ Reglas técnicas importantes:
 
             val depsMatch = Regex("\"dependencies\"\\s*:\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL)
                 .find(raw)?.groupValues?.get(1).orEmpty()
-            val dependencies = Regex("\"([^\"]+)\"").findAll(depsMatch)
+            val parsedDeps = Regex("\"([^\"]+)\"").findAll(depsMatch)
                 .map { it.groupValues[1].trim() }
                 .filter { it.isNotEmpty() }
                 .toList()
+            val dependencies = detectImplicitDependencies(
+                rootDir,
+                parsedDeps.ifEmpty { extractDependenciesFromGradle(rootDir) }
+            )
 
-            return ProjectWorkspace(
+            val ws = ProjectWorkspace(
                 name = extractString("name", rootDir.name),
                 rootDir = rootDir,
                 packageName = extractString("packageName", "com.example.app"),
@@ -248,6 +315,10 @@ Reglas técnicas importantes:
                 dependencies = dependencies,
                 purpose = extractString("purpose", "")
             )
+            if (dependencies != parsedDeps && dependencies.isNotEmpty()) {
+                ws.saveMetadata()
+            }
+            return ws
         }
     }
 }
