@@ -166,6 +166,8 @@ internal class DexStage : BuildStageExecutor<ResolvedClasspath, ResolvedClasspat
             }
         }
 
+        val seenInternalClasses = HashSet<String>(4096)
+        var duplicateClassesSkipped = 0
         val collectedDexFiles = mutableListOf<File>()
         var nextDexNumber = 1
 
@@ -193,7 +195,13 @@ internal class DexStage : BuildStageExecutor<ResolvedClasspath, ResolvedClasspat
 
                 batch.projectClassFiles.forEach { classFile ->
                     ctx.checkCancelled()
-                    builder.addClassProgramData(classFile.readBytes(), Origin.root())
+                    val bytes = classFile.readBytes()
+                    val internalName = parseInternalClassName(bytes)
+                    if (internalName != null && !seenInternalClasses.add(internalName)) {
+                        duplicateClassesSkipped++
+                        return@forEach
+                    }
+                    builder.addClassProgramData(bytes, Origin.root())
                     batchClassesCount++
                 }
 
@@ -215,8 +223,14 @@ internal class DexStage : BuildStageExecutor<ResolvedClasspath, ResolvedClasspat
                                 ) {
                                     val bytes = zis.readBytes()
                                     if (bytes.size >= 4) {
-                                        builder.addClassProgramData(bytes, Origin.root())
-                                        batchClassesCount++
+                                        val entryInternalName = entry.name.removeSuffix(".class")
+                                        val parsedName = parseInternalClassName(bytes) ?: entryInternalName
+                                        if (!seenInternalClasses.add(parsedName)) {
+                                            duplicateClassesSkipped++
+                                        } else {
+                                            builder.addClassProgramData(bytes, Origin.root())
+                                            batchClassesCount++
+                                        }
                                     }
                                 }
                                 zis.closeEntry()
@@ -280,7 +294,7 @@ internal class DexStage : BuildStageExecutor<ResolvedClasspath, ResolvedClasspat
 
         ctx.log(
             LogLevel.INFO, "D8",
-            "Generados ${collectedDexFiles.size} .dex en $totalBatches lotes: ${collectedDexFiles.joinToString { it.name }}"
+            "Generados ${collectedDexFiles.size} .dex en $totalBatches lotes (clases unicas=${seenInternalClasses.size}, duplicados omitidos=$duplicateClassesSkipped): ${collectedDexFiles.joinToString { it.name }}"
         )
         ctx.emit(BuildState.Dexing(totalBatches, totalBatches))
 
@@ -298,3 +312,76 @@ internal class DexExecutionException(
     message: String,
     val diagnostic: BuildDiagnostic
 ) : Exception(message)
+
+
+private fun parseInternalClassName(bytes: ByteArray): String? {
+    if (bytes.size < 10) return null
+    val magic = ((bytes[0].toInt() and 0xFF) shl 24) or
+        ((bytes[1].toInt() and 0xFF) shl 16) or
+        ((bytes[2].toInt() and 0xFF) shl 8) or
+        (bytes[3].toInt() and 0xFF)
+    if (magic != 0xCAFEBABE.toInt()) return null
+
+    fun u2(off: Int): Int = ((bytes[off].toInt() and 0xFF) shl 8) or (bytes[off + 1].toInt() and 0xFF)
+    fun u4(off: Int): Int = ((bytes[off].toInt() and 0xFF) shl 24) or
+        ((bytes[off + 1].toInt() and 0xFF) shl 16) or
+        ((bytes[off + 2].toInt() and 0xFF) shl 8) or
+        (bytes[off + 3].toInt() and 0xFF)
+
+    val cpCount = u2(8)
+    if (cpCount < 2) return null
+
+    val utf8Strings = HashMap<Int, String>()
+    val classNameIdx = HashMap<Int, Int>()
+
+    var idx = 1
+    var pos = 10
+    while (idx < cpCount) {
+        if (pos >= bytes.size) return null
+        val tag = bytes[pos].toInt() and 0xFF
+        pos += 1
+        when (tag) {
+            1 -> { // CONSTANT_Utf8
+                if (pos + 2 > bytes.size) return null
+                val len = u2(pos)
+                pos += 2
+                if (pos + len > bytes.size) return null
+                utf8Strings[idx] = String(bytes, pos, len, Charsets.UTF_8)
+                pos += len
+            }
+            3, 4 -> { // CONSTANT_Integer, CONSTANT_Float
+                if (pos + 4 > bytes.size) return null
+                pos += 4
+            }
+            5, 6 -> { // CONSTANT_Long, CONSTANT_Double (ocupa 2 slots)
+                if (pos + 8 > bytes.size) return null
+                pos += 8
+                idx += 1
+            }
+            7 -> { // CONSTANT_Class
+                if (pos + 2 > bytes.size) return null
+                classNameIdx[idx] = u2(pos)
+                pos += 2
+            }
+            8, 16, 19, 20 -> { // String, MethodType, Package, Module
+                if (pos + 2 > bytes.size) return null
+                pos += 2
+            }
+            9, 10, 11, 12, 17, 18 -> { // Fieldref, Methodref, InterfaceMethodref, NameAndType, Dynamic, InvokeDynamic
+                if (pos + 4 > bytes.size) return null
+                pos += 4
+            }
+            15 -> { // MethodHandle
+                if (pos + 3 > bytes.size) return null
+                pos += 3
+            }
+            else -> return null
+        }
+        idx += 1
+    }
+
+    if (pos + 6 > bytes.size) return null
+    val thisClassEntry = u2(pos + 2)
+    val nameUtf8Idx = classNameIdx[thisClassEntry] ?: return null
+    return utf8Strings[nameUtf8Idx]
+}

@@ -330,30 +330,49 @@ val compilerJar = File(ctx.config.appCacheDir, "kotlin-compiler-embeddable.jar")
 
             var lastLogLine = 0
             var lastHbSeen = System.currentTimeMillis()
+            var lastSeenHbTs = 0L
+            var lastSeenHbMod = 0L
+            var lastSeenLogMod = 0L
+            val stallTimeoutMs = 300_000L
             while (!exitFile.exists()) {
                 ctx.checkCancelled()
                 kotlinx.coroutines.delay(250L)
 
+                val now = System.currentTimeMillis()
+
                 if (logFile.exists()) {
+                    val logMod = logFile.lastModified()
+                    if (logMod > lastSeenLogMod) {
+                        lastSeenLogMod = logMod
+                        lastHbSeen = now
+                    }
                     val lines = runCatching { logFile.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
                     if (lines.size > lastLogLine) {
                         for (idx in lastLogLine until lines.size) {
                             ctx.log(LogLevel.INFO, "KotlinCompilerService", lines[idx])
                         }
                         lastLogLine = lines.size
-                        lastHbSeen = System.currentTimeMillis()
+                        lastHbSeen = now
                     }
                 }
 
                 if (hbFile.exists()) {
+                    val hbMod = hbFile.lastModified()
                     val hbTs = runCatching { hbFile.readText(Charsets.UTF_8).trim().toLong() }.getOrDefault(0L)
-                    if (hbTs > 0L && System.currentTimeMillis() - hbTs < 15_000L) {
-                        lastHbSeen = System.currentTimeMillis()
+                    if (hbMod > lastSeenHbMod || (hbTs > 0L && hbTs != lastSeenHbTs)) {
+                        lastSeenHbMod = hbMod
+                        if (hbTs > 0L) lastSeenHbTs = hbTs
+                        lastHbSeen = now
+                    } else if (hbTs > 0L && (now - hbTs) < 60_000L) {
+                        lastHbSeen = now
                     }
                 }
 
-                if (System.currentTimeMillis() - lastHbSeen > 120_000L) {
-                    throw IllegalStateException("Sin respuesta (heartbeat) del proceso :kotlin_compiler")
+                if (now - lastHbSeen > stallTimeoutMs) {
+                    val hbAge = if (hbFile.exists()) (now - hbFile.lastModified()) else -1L
+                    throw IllegalStateException(
+                        "Sin respuesta (heartbeat) del proceso :kotlin_compiler tras ${stallTimeoutMs / 1000}s (hbExists=${hbFile.exists()}, hbAgeMs=$hbAge, logLines=$lastLogLine)"
+                    )
                 }
             }
 
