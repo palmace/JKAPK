@@ -203,8 +203,13 @@ internal class DexStage : BuildStageExecutor<ResolvedClasspath, ResolvedClasspat
                         ZipInputStream(jarFile.inputStream().buffered(32768)).use { zis ->
                             while (true) {
                                 val entry = zis.nextEntry ?: break
+                                                                val isPlatformStub = entry.name.startsWith("java/") ||
+                                    entry.name.startsWith("sun/") ||
+                                    entry.name.startsWith("jdk/") ||
+                                    entry.name.startsWith("com/sun/")
                                 if (!entry.isDirectory &&
                                     entry.name.endsWith(".class") &&
+                                    !isPlatformStub &&
                                     !entry.name.endsWith("module-info.class") &&
                                     !entry.name.contains("/module-info.class")
                                 ) {

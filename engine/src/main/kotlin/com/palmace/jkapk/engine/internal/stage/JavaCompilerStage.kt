@@ -26,6 +26,7 @@ internal class JavaCompilerStage : BuildStageExecutor<ResolvedClasspath, Resolve
     override val stage: BuildStage = BuildStage.JAVA
 
     private val nbJavacAssets = listOf(
+        "nb-javac-fsinfo-shim.jar",
         "nb-javac-17.0.0.0-api.jar",
         "nb-javac-17.0.0.0.jar",
         "javac-new.jar",
@@ -35,7 +36,12 @@ internal class JavaCompilerStage : BuildStageExecutor<ResolvedClasspath, Resolve
     override suspend fun execute(input: ResolvedClasspath, ctx: BuildContext): ResolvedClasspath {
         ctx.checkCancelled()
 
-        val javaFiles = collectFiles(ctx.config.javaSourceDirs, "java")
+        val genJavaDirs = listOfNotNull(
+              input.generatedJavaDir,
+              File(ctx.workDir, "generated/source/r").takeIf { it.isDirectory }
+          ).distinct()
+          val javaFiles = (collectFiles(ctx.config.javaSourceDirs, "java") + collectFiles(genJavaDirs, "java"))
+              .distinctBy { it.absolutePath }
         if (javaFiles.isEmpty()) {
             ctx.emit(BuildState.CompilingJava("(sin archivos)", 0, 0))
             ctx.log(LogLevel.INFO, "JavaCompiler", "Sin fuentes Java, saltando")
@@ -101,7 +107,7 @@ internal class JavaCompilerStage : BuildStageExecutor<ResolvedClasspath, Resolve
             fileManager = getStandardFileManagerMethod.invoke(
                 compilerInstance,
                 diagListenerProxy,
-                Locale.getDefault(),
+                Locale.US,
                 Charset.forName("UTF-8")
             )
 
@@ -127,92 +133,183 @@ internal class JavaCompilerStage : BuildStageExecutor<ResolvedClasspath, Resolve
                 .filter { it.exists() && it.absolutePath != ctx.config.androidJar.absolutePath }
                 .distinctBy { it.absolutePath }
 
-            runCatching {
-                val classPathLoc = stdLocationCls.getField("CLASS_PATH").get(null)
-                stdFmCls.getMethod("setLocation", locationCls, Iterable::class.java)
-                    .invoke(fileManager, classPathLoc, classpathFiles)
-            }
+              runCatching {
+                  val classPathLoc = stdLocationCls.getField("CLASS_PATH").get(null)
+                  stdFmCls.getMethod("setLocation", locationCls, Iterable::class.java)
+                      .invoke(fileManager, classPathLoc, classpathFiles)
+              }
 
-            val units = stdFmCls.getMethod("getJavaFileObjectsFromFiles", Iterable::class.java)
-                .invoke(fileManager, javaFiles) as Iterable<*>
+              if (bootClasspath.isEmpty()) {
+                  val diag = BuildDiagnostic(
+                      severity = Severity.ERROR,
+                      message = "android.jar no encontrado o vacio: ${ctx.config.androidJar.absolutePath}",
+                      stage = BuildStage.JAVA
+                  )
+                  ctx.diagnostic(diag)
+                  throw JavaToolingUnavailableException(diag)
+              }
 
-            val classpath = classpathFiles.joinToString(File.pathSeparator) { it.absolutePath }
-            val options = buildList {
-                add("-d")
-                add(outputDir.absolutePath)
-                if (classpath.isNotEmpty()) {
-                    add("-classpath")
-                    add(classpath)
-                }
-                if (bootClasspath.isNotEmpty()) {
-                    add("-bootclasspath")
-                    add(bootClasspath.joinToString(File.pathSeparator) { it.absolutePath })
-                }
-                add("-source")
-                add("17")
-                add("-target")
-                add("17")
-                add("-proc:none")
-                add("-encoding")
-                add("UTF-8")
-            }
+              val genRoots = genJavaDirs.map { it.absoluteFile }
+              fun isGeneratedFile(f: File): Boolean {
+                  val abs = f.absolutePath
+                  return genRoots.any { root -> abs.startsWith(root.absolutePath.trimEnd('/') + "/") }
+              }
 
-            ctx.emit(BuildState.CompilingJava(javaFiles.first().name, 0, javaFiles.size))
-            ctx.log(
-                LogLevel.INFO, "JavaCompiler",
-                "Compilando ${javaFiles.size} .java con nb-javac JavacTool (classpath=${classpathFiles.size} entradas)"
-            )
+              val normalSources = javaFiles.filterNot { isGeneratedFile(it) }.sortedBy { it.length() }
+              val generatedSources = javaFiles.filter { isGeneratedFile(it) }.sortedBy { it.length() }
+              val orderedSources = generatedSources + normalSources
 
-            val writerCls = Class.forName("java.io.Writer")
-            val getTaskMethod = toolCls.getMethod(
-                "getTask",
-                writerCls,
-                fmCls,
-                diagListenerCls,
-                Iterable::class.java,
-                Iterable::class.java,
-                Iterable::class.java
-            )
-            val task = getTaskMethod.invoke(
-                compilerInstance,
-                null,
-                fileManager,
-                diagListenerProxy,
-                options,
-                null,
-                units
-            )
+              val maxBatchBytes = 1_500_000L
+              val maxBatchFiles = 12
+              val batches = mutableListOf<List<File>>()
+              var currentBatch = mutableListOf<File>()
+              var currentBytes = 0L
 
-            val callResult = task.javaClass.getMethod("call").invoke(task)
-            val success = (callResult as? Boolean) == true
+              for (f in orderedSources) {
+                  val fLen = f.length().coerceAtLeast(1L)
+                  val wouldExceedBytes = currentBatch.isNotEmpty() && (currentBytes + fLen > maxBatchBytes)
+                  val wouldExceedCount = currentBatch.size >= maxBatchFiles
+                  if (wouldExceedBytes || wouldExceedCount) {
+                      batches.add(currentBatch)
+                      currentBatch = mutableListOf()
+                      currentBytes = 0L
+                  }
+                  currentBatch.add(f)
+                  currentBytes += fLen
+              }
+              if (currentBatch.isNotEmpty()) {
+                  batches.add(currentBatch)
+              }
 
-            reportedDiagnostics.forEach { ctx.diagnostic(it) }
-            val errorCount = reportedDiagnostics.count { it.severity == Severity.ERROR }
+              ctx.emit(BuildState.CompilingJava(javaFiles.first().name, 0, javaFiles.size))
+              ctx.log(
+                  LogLevel.INFO, "JavaCompiler",
+                  "Compilando ${javaFiles.size} .java en ${batches.size} lote(s) con nb-javac JavacTool (androidJar=${ctx.config.androidJar.absolutePath} [${ctx.config.androidJar.length()}B], boot=${bootClasspath.size}, classpath=${classpathFiles.size})"
+              )
 
-            if (!success || errorCount > 0) {
-                throw JavaCompilationException(
-                    "Java fallo con $errorCount error(es)",
-                    reportedDiagnostics
-                )
-            }
+              val writerCls = Class.forName("java.io.Writer")
+              val getTaskMethod = toolCls.getMethod(
+                  "getTask",
+                  writerCls,
+                  fmCls,
+                  diagListenerCls,
+                  Iterable::class.java,
+                  Iterable::class.java,
+                  Iterable::class.java
+              )
 
-            ctx.emit(BuildState.CompilingJava("(completado)", javaFiles.size, javaFiles.size))
-            System.gc()
+              var compiledSoFar = 0
+              for ((batchIdx, batchFiles) in batches.withIndex()) {
+                  ctx.checkCancelled()
+                  val batchBytes = batchFiles.sumOf { it.length() }
+                  ctx.emit(BuildState.CompilingJava(batchFiles.first().name, compiledSoFar, javaFiles.size))
+                  ctx.log(
+                      LogLevel.INFO, "JavaCompiler",
+                      "Lote ${batchIdx + 1}/${batches.size}: ${batchFiles.size} archivo(s), ${batchBytes / 1024} KB"
+                  )
 
-            return input.copy(jars = input.jars + outputDir)
-        } catch (t: Throwable) {
-            if (t is JavaCompilationException || t is JavaToolingUnavailableException) {
-                throw t
-            }
-            val cause = t.cause ?: t
-            val diag = BuildDiagnostic(
-                severity = Severity.ERROR,
-                message = "Fallo ejecutando JavacTool (${cause.javaClass.name}: ${cause.message})",
-                stage = BuildStage.JAVA
-            )
-            ctx.diagnostic(diag)
-            throw JavaToolingUnavailableException(diag)
-        } finally {
+                  val units = stdFmCls.getMethod("getJavaFileObjectsFromFiles", Iterable::class.java)
+                      .invoke(fileManager, batchFiles) as Iterable<*>
+
+                  val classpathWithBoot = buildList {
+                      if (outputDir.exists()) add(outputDir.absoluteFile)
+                      addAll(classpathFiles)
+                      addAll(bootClasspath)
+                  }.distinctBy { it.absolutePath }
+                  val classpath = classpathWithBoot.joinToString(File.pathSeparator) { it.absolutePath }
+
+                  val options = buildList {
+                      add("-d")
+                      add(outputDir.absolutePath)
+                      if (classpath.isNotEmpty()) {
+                          add("-classpath")
+                          add(classpath)
+                      }
+                      val useBootCp = bootClasspath.isNotEmpty()
+                      if (useBootCp) {
+                          add("-bootclasspath")
+                          add(bootClasspath.joinToString(File.pathSeparator) { it.absolutePath })
+                      }
+                      val javaVer = if (useBootCp) "8" else "17"
+                      add("-source")
+                      add(javaVer)
+                      add("-target")
+                      add(javaVer)
+                      add("-proc:none")
+                      add("-nowarn")
+                      add("-encoding")
+                      add("UTF-8")
+                  }
+
+                  val diagBeforeBatch = reportedDiagnostics.size
+                  val outWriter = java.io.StringWriter()
+                  val task = getTaskMethod.invoke(
+                      compilerInstance,
+                      outWriter,
+                      fileManager,
+                      diagListenerProxy,
+                      options,
+                      null,
+                      units
+                  )
+
+                  val callResult = task.javaClass.getMethod("call").invoke(task)
+                  val success = (callResult as? Boolean) == true
+                  val writerText = outWriter.toString().trim()
+                  if (writerText.isNotEmpty()) {
+                      ctx.log(
+                          if (success) LogLevel.INFO else LogLevel.WARNING,
+                          "JavaCompiler-Out",
+                          writerText
+                      )
+                  }
+
+                  val batchDiagnostics = reportedDiagnostics.drop(diagBeforeBatch)
+                  batchDiagnostics.forEach { ctx.diagnostic(it) }
+                  val batchErrors = batchDiagnostics.filter { it.severity == Severity.ERROR }
+                  val errorCount = batchErrors.size
+
+                  if (!success && errorCount == 0 && writerText.isNotEmpty()) {
+                      ctx.log(
+                          LogLevel.WARNING,
+                          "JavaCompiler",
+                          "Lote ${batchIdx + 1}/${batches.size} reporto call()=false sin errores ERROR (posible nota/advertencia): $writerText"
+                      )
+                  } else if (errorCount > 0) {
+                      val errSummary = batchErrors.joinToString(" | ") { d ->
+                          val loc = d.source?.let { s -> "${s.relativePath}:${s.line}" } ?: "sin-archivo"
+                          "[$loc] ${d.message}"
+                      }
+                      val extra = if (errSummary.isNotEmpty()) " -> $errSummary" else if (writerText.isNotEmpty()) " -> $writerText" else ""
+                      throw JavaCompilationException(
+                          "Java fallo en lote ${batchIdx + 1}/${batches.size} con $errorCount error(es)$extra",
+                          batchErrors
+                      )
+                  }
+
+                  compiledSoFar += batchFiles.size
+                  if (batches.size > 1) {
+                      System.gc()
+                  }
+              }
+
+              ctx.emit(BuildState.CompilingJava("(completado)", javaFiles.size, javaFiles.size))
+              System.gc()
+
+              return input.copy(jars = input.jars + outputDir)
+          } catch (t: Throwable) {
+              if (t is JavaCompilationException || t is JavaToolingUnavailableException) {
+                  throw t
+              }
+              val cause = t.cause ?: t
+              val diag = BuildDiagnostic(
+                  severity = Severity.ERROR,
+                  message = "Fallo ejecutando JavacTool (${cause.javaClass.name}: ${cause.message})",
+                  stage = BuildStage.JAVA
+              )
+              ctx.diagnostic(diag)
+              throw JavaToolingUnavailableException(diag)
+         } finally {
             Thread.currentThread().contextClassLoader = prevLoader
             if (fileManager != null) {
                 runCatching {
@@ -332,12 +429,36 @@ internal class JavaCompilerStage : BuildStageExecutor<ResolvedClasspath, Resolve
 
             val tmpBundle = File(dexOutDir, "${dexBundle.name}.tmp")
             if (tmpBundle.exists()) tmpBundle.delete()
+            val addedEntries = mutableSetOf<String>()
             java.util.zip.ZipOutputStream(tmpBundle.outputStream().buffered(65536)).use { zos ->
                 allDexFiles.forEachIndexed { index, dexFile ->
                     val entryName = if (index == 0) "classes.dex" else "classes${index + 1}.dex"
-                    zos.putNextEntry(java.util.zip.ZipEntry(entryName))
-                    dexFile.inputStream().buffered(65536).use { inp -> inp.copyTo(zos, bufferSize = 65536) }
-                    zos.closeEntry()
+                    if (addedEntries.add(entryName)) {
+                        zos.putNextEntry(java.util.zip.ZipEntry(entryName))
+                        dexFile.inputStream().buffered(65536).use { inp -> inp.copyTo(zos, bufferSize = 65536) }
+                        zos.closeEntry()
+                    }
+                }
+                for (jarFile in extractedJars) {
+                    if (!jarFile.exists() || jarFile.length() == 0L) continue
+                    runCatching {
+                        java.util.zip.ZipInputStream(jarFile.inputStream().buffered(65536)).use { zis ->
+                            while (true) {
+                                val ze = zis.nextEntry ?: break
+                                val name = ze.name
+                                if (!ze.isDirectory &&
+                                    !name.endsWith(".class") &&
+                                    !name.startsWith("META-INF/") &&
+                                    addedEntries.add(name)
+                                ) {
+                                    zos.putNextEntry(java.util.zip.ZipEntry(name))
+                                    zis.copyTo(zos, bufferSize = 65536)
+                                    zos.closeEntry()
+                                }
+                                zis.closeEntry()
+                            }
+                        }
+                    }
                 }
             }
             allDexFiles.forEach { it.delete() }

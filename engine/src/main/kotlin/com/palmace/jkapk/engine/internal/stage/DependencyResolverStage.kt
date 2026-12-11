@@ -80,7 +80,13 @@ internal class DependencyResolverStage(
                 )
             )
             val extracted = aarExtractor.extract(aar, ctx.cacheDir)
-            extracted.classesJar?.let { allJars.add(it) }
+            extracted.classesJar?.let { cJar ->
+                val uniqueJar = File(cJar.parentFile, "${aar.nameWithoutExtension}-classes.jar")
+                if (!uniqueJar.exists() || uniqueJar.length() != cJar.length()) {
+                    cJar.copyTo(uniqueJar, overwrite = true)
+                }
+                allJars.add(uniqueJar)
+            }
             allJars.addAll(extracted.innerJars)
             extracted.resDir?.let { allRes.add(it) }
             extracted.manifest?.let { allManifests.add(it) }
