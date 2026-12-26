@@ -1,14 +1,9 @@
-<table>
-  <tr>
-    <td valign="middle" align="center" width="148" bgcolor="#0B1613">
-      <img src="app/src/main/res/drawable/logo.png" alt="JKAPK Logo" width="150" />
-    </td>
-    <td valign="middle">
-      <h1 style="margin: 0; border: none;">JKAPK</h1>
-      <p style="margin: 4px 0 0;">IDE Android/Kotlin ligero, inspector visual de flujos (<strong>FLAI</strong>) y editor aislado (<strong>HiaiCode</strong>) para dispositivos móviles.</p>
-    </td>
-  </tr>
-</table>
+<div align="center">
+  <img src="app/src/main/res/drawable/logo.png" alt="JKAPK Logo" width="220" />
+  <h1>JKAPK</h1>
+  <p>IDE Android/Kotlin ligero, inspector visual de flujos (<strong>FLAI</strong>) y editor aislado (<strong>HiaiCode</strong>) para dispositivos móviles.</p>
+</div>
+
 
 
 <div align="center">
