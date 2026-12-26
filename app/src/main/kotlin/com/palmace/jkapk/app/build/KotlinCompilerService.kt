@@ -93,7 +93,9 @@ class KotlinCompilerService : Service() {
 
                     appendLog("Iniciando compilacion en proceso :kotlin_compiler (args=$argCount)")
 
+                    appendLog("Extrayendo/verificando .dex.jar en cache...")
                     val dexSearchPaths = ensureDexAssetsExtracted()
+                    appendLog("Assets .dex.jar listos: ${dexSearchPaths.size}")
                     if (dexSearchPaths.isEmpty()) {
                         appendLog("ERROR: no se encontraron .dex.jar en cache/assets para ejecutar K2JVMCompiler")
                         exitCode = 1
@@ -102,12 +104,56 @@ class KotlinCompilerService : Service() {
                         val dexPath = dexSearchPaths.joinToString(File.pathSeparator) { it.absolutePath }
                         appendLog("Cargando DexClassLoader con: $dexPath")
 
-                        val loader = DexClassLoader(
+                        val stdlibJar = File(cacheDir, "kotlin-stdlib.jar").apply {
+                            if (!exists() || length() < 10_000L) {
+                                runCatching {
+                                    assets.open("kotlin-stdlib.jar").use { inp ->
+                                        outputStream().use { out -> inp.copyTo(out) }
+                                    }
+                                }
+                            }
+                        }
+                        val dexLoader = DexClassLoader(
                             dexPath,
                             dexOptDir.absolutePath,
                             null,
                             javaClass.classLoader
                         )
+                        val loader: ClassLoader = object : ClassLoader(dexLoader) {
+                            private fun findStdlibResource(name: String): java.net.URL? {
+                                if (!stdlibJar.exists()) return null
+                                return runCatching {
+                                    java.util.zip.ZipFile(stdlibJar).use { zf ->
+                                        val entry = zf.getEntry(name) ?: return@use null
+                                        if (entry.isDirectory) return@use null
+                                        val resDir = File(cacheDir, "kt_builtins_res").apply { mkdirs() }
+                                        val outFile = File(resDir, name.replace('/', '_'))
+                                        if (!outFile.exists() || outFile.length() != entry.size) {
+                                            zf.getInputStream(entry).use { inp ->
+                                                outFile.outputStream().use { out -> inp.copyTo(out) }
+                                            }
+                                        }
+                                        outFile.toURI().toURL()
+                                    }
+                                }.getOrNull()
+                            }
+
+                            override fun findResource(name: String): java.net.URL? {
+                                return super.findResource(name) ?: findStdlibResource(name)
+                            }
+
+                            override fun getResource(name: String): java.net.URL? {
+                                return dexLoader.getResource(name)
+                                    ?: javaClass.classLoader?.getResource(name)
+                                    ?: findStdlibResource(name)
+                            }
+
+                            override fun getResourceAsStream(name: String): java.io.InputStream? {
+                                return dexLoader.getResourceAsStream(name)
+                                    ?: javaClass.classLoader?.getResourceAsStream(name)
+                                    ?: findStdlibResource(name)?.openStream()
+                            }
+                        }
 
                         val compilerCls = loader.loadClass("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
                         val compilerInstance = compilerCls.getDeclaredConstructor().newInstance()
@@ -117,7 +163,8 @@ class KotlinCompilerService : Service() {
                         val prevContextClassLoader = Thread.currentThread().contextClassLoader
                         Thread.currentThread().contextClassLoader = loader
                         try {
-                            val resObj = execMethod.invoke(compilerInstance, printStream, args)
+                            appendLog("Invocando K2JVMCompiler.exec...")
+                              val resObj = execMethod.invoke(compilerInstance, printStream, args)
                             printStream.flush()
                             val codeName = resObj?.javaClass?.getMethod("name")?.invoke(resObj)?.toString() ?: ""
                             appendLog("K2JVMCompiler finalizado con estado: $codeName")

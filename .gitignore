@@ -28,3 +28,11 @@ others/
 *.bak.*
 JavaVersion.*
 androidx.*
+
+# Builds manuales y artefactos locales
+build/
+*.apk
+*.aab
+*.idsig
+local.properties
+.gradle/

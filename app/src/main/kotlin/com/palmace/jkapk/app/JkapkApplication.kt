@@ -39,6 +39,7 @@ class JkapkApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashDumpHandler.install(this)
         appInstance = this
         installCrashHandler()
         installMainDispatcher()
@@ -288,56 +289,7 @@ class JkapkApplication : Application() {
 
         @JvmStatic
         fun exportLogsToDownload(context: android.content.Context? = appInstance): String? {
-            val ctx = context ?: return null
-            return try {
-                val logFile = java.io.File(ctx.filesDir, "jkapk_build.log")
-                val crashFile = java.io.File(ctx.filesDir, "jkapk_crash.txt")
-                val sb = StringBuilder()
-                if (crashFile.exists()) {
-                    sb.append(crashFile.readText(Charsets.UTF_8))
-                    sb.append("\n========================================\n")
-                }
-                if (logFile.exists()) {
-                    val allLines = logFile.readLines(Charsets.UTF_8)
-                    val tailLines = if (allLines.size > 400) allLines.takeLast(400) else allLines
-                    sb.append("=== BUILD LOG (ultimas ${tailLines.size} lineas) ===\n")
-                    tailLines.forEach { sb.append(it).append("\n") }
-                }
-                val content = sb.toString()
-                if (content.isBlank()) return null
-
-                // Escritura directa a /sdcard/Download si es escribible
-                val directDownload = java.io.File("/sdcard/Download/jkapk_last_log.txt")
-                try {
-                    directDownload.parentFile?.mkdirs()
-                    directDownload.writeText(content, Charsets.UTF_8)
-                } catch (_: Throwable) {
-                }
-
-                // Respaldo via MediaStore en Android 10+
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    val resolver = ctx.contentResolver
-                    val values = android.content.ContentValues().apply {
-                        put(android.provider.MediaStore.Downloads.DISPLAY_NAME, "jkapk_last_log.txt")
-                        put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain")
-                        put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
-                    }
-                    val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    if (uri != null) {
-                        resolver.openOutputStream(uri, "wt")?.use { out ->
-                            out.write(content.toByteArray(Charsets.UTF_8))
-                            out.flush()
-                        }
-                        values.clear()
-                        values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
-                        resolver.update(uri, values, null, null)
-                    }
-                }
-                directDownload.absolutePath
-            } catch (e: Throwable) {
-                android.util.Log.w("JkapkApplication", "Error exportando logs: ${e.message}")
-                null
-            }
+            return null
         }
     }
 }

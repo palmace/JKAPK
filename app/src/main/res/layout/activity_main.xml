@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/drawerLayout"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/md3_surface">
+
+<com.palmace.hiai.NoBarScrollView
+        android:scrollbars="none"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/md3_surface"
@@ -27,14 +34,34 @@
                 android:orientation="vertical"
                 android:padding="16dp">
 
-                <TextView
-                    android:id="@+id/tvTitle"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="JKAPK · Compilador Android"
-                    android:textColor="@color/md3_on_primary_container"
-                    android:textSize="20sp"
-                    android:textStyle="bold" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnOpenDrawer"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="10dp"
+                        android:text="☰"
+                        android:textSize="16sp"
+                        app:cornerRadius="10dp" />
+
+                    <TextView
+                        android:id="@+id/tvTitle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="JKAPK · Compilador Android"
+                        android:textColor="@color/md3_on_primary_container"
+                        android:textSize="20sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/tvProjectsRoot"
@@ -258,21 +285,11 @@
                     android:textStyle="bold"
                     android:typeface="monospace" />
 
-                <EditText
-                    android:id="@+id/etCodeEditor"
+                <com.palmace.hiai.HiaiCodeVesselView
+                    android:id="@+id/hiaiCodeVessel"
                     android:layout_width="match_parent"
-                    android:layout_height="250dp"
-                    android:layout_marginTop="6dp"
-                    android:background="@color/md3_surface_container_highest"
-                    android:gravity="top|start"
-                    android:hint="Selecciona un archivo del proyecto para editar..."
-                    android:inputType="textMultiLine|textNoSuggestions"
-                    android:padding="12dp"
-                    android:scrollbars="vertical|horizontal"
-                    android:textColor="@color/md3_on_surface"
-                    android:textColorHint="@color/md3_on_surface_variant"
-                    android:textSize="13sp"
-                    android:typeface="monospace" />
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -418,4 +435,5 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
-</ScrollView>
+</com.palmace.hiai.NoBarScrollView>
+</FrameLayout>

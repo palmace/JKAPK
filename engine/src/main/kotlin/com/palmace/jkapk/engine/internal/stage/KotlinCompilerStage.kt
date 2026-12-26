@@ -368,6 +368,15 @@ val compilerJar = File(ctx.config.appCacheDir, "kotlin-compiler-embeddable.jar")
                     }
                 }
 
+                if (now - lastHbSeen > 10_000L && ((now - lastHbSeen) / 10_000L) != ((now - lastHbSeen - 250L) / 10_000L)) {
+                    val hbAge = if (hbFile.exists()) (now - hbFile.lastModified()) else -1L
+                    ctx.log(
+                        LogLevel.INFO,
+                        "KotlinCompiler",
+                        "Esperando :kotlin_compiler (logLines=$lastLogLine, hbExists=${hbFile.exists()}, hbAgeMs=${hbAge}ms, exitExists=${exitFile.exists()})"
+                    )
+                }
+
                 if (now - lastHbSeen > stallTimeoutMs) {
                     val hbAge = if (hbFile.exists()) (now - hbFile.lastModified()) else -1L
                     throw IllegalStateException(
