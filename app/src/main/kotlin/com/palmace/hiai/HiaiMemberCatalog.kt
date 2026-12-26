@@ -8,15 +8,32 @@ object HiaiMemberCatalog {
 
     val snippets = listOf(
         Snippet("fun", "fun nombre() {\n    \n}"),
+        Snippet("override fun", "override fun nombre() {\n    super.nombre()\n}"),
         Snippet("val", "val name = "),
         Snippet("var", "var name = "),
         Snippet("if", "if (cond) {\n    \n}"),
+        Snippet("if-else", "if (cond) {\n    \n} else {\n    \n}"),
         Snippet("for", "for (item in list) {\n    \n}"),
+        Snippet("while", "while (cond) {\n    \n}"),
         Snippet("when", "when (x) {\n    else -> Unit\n}"),
-        Snippet("try", "try {\n    \n} catch (e: Exception) {\n    \n}")
+        Snippet("try", "try {\n    \n} catch (e: Exception) {\n    \n}"),
+        Snippet("class", "class Nombre {\n    \n}"),
+        Snippet("data class", "data class Nombre(val id: Int)"),
+        Snippet("object", "object Nombre {\n    \n}"),
+        Snippet("companion", "companion object {\n    \n}"),
+        Snippet("Toast", "Toast.makeText(this, \"\", Toast.LENGTH_SHORT).show()"),
+        Snippet("Log.d", "android.util.Log.d(\"JKAPK\", \"\")")
+    )
+
+    private val kotlinMathMembers = listOf(
+        "sqrt()", "abs()", "max()", "min()", "pow()", "hypot()",
+        "sin()", "cos()", "tan()", "asin()", "acos()", "atan()", "atan2()",
+        "ceil()", "floor()", "round()", "PI", "E"
     )
 
     private val typeMembers: Map<String, List<String>> = mapOf(
+        "math" to kotlinMathMembers,
+        "kotlin.math" to kotlinMathMembers,
         "String" to listOf("length", "isEmpty()", "isNotBlank()", "trim()", "split()", "replace()", "contains()", "substring()"),
         "List" to listOf("size", "first()", "last()", "filter { }", "map { }", "any { }", "forEach { }", "isEmpty()"),
         "MutableList" to listOf("add()", "removeAt()", "clear()", "addAll()", "size", "isEmpty()"),
@@ -28,8 +45,12 @@ object HiaiMemberCatalog {
     )
 
     fun membersForReceiver(receiver: String, source: String): List<String> {
-        val base = typeMembers[receiver].orEmpty().toMutableList()
-        // Miembros propios declarados en el archivo actual (fun / val / var dentro de clases u objetos)
+        val normalized = receiver.trim()
+        val base = when {
+            normalized == "math" || normalized.endsWith(".math") -> kotlinMathMembers.toMutableList()
+            else -> typeMembers[normalized].orEmpty().toMutableList()
+        }
+
         val fnMatcher = Pattern.compile("\\bfun\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\(").matcher(source)
         while (fnMatcher.find()) {
             base.add("${fnMatcher.group(1)}()")
@@ -38,7 +59,7 @@ object HiaiMemberCatalog {
         while (propMatcher.find()) {
             base.add(propMatcher.group(1)!!)
         }
-        return base.distinct().take(24)
+        return base.distinct().take(28)
     }
 
     fun checkBraces(source: String): Triple<Int, Int, Int> {

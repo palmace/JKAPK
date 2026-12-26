@@ -172,8 +172,8 @@ class HiaiEditorActivity : Activity() {
         findBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setBackgroundColor(Color.parseColor("#122620"))
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setBackgroundColor(Color.parseColor("#1E3F35"))
+            setPadding(dp(8), dp(7), dp(8), dp(7))
         }
         val findRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -182,14 +182,15 @@ class HiaiEditorActivity : Activity() {
         findInput = EditText(this).apply {
             hint = "Buscar..."
             textSize = 12f
-            setTextColor(Color.parseColor("#ECF6F2"))
-            setHintTextColor(Color.parseColor("#6D9488"))
-            setBackgroundColor(Color.parseColor("#0B1613"))
+            setTextColor(Color.parseColor("#FFFFFF"))
+            setHintTextColor(Color.parseColor("#B8DDD1"))
+            setBackgroundColor(Color.parseColor("#132A23"))
             setPadding(dp(8), dp(6), dp(8), dp(6))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         findRow.addView(findInput)
-        findRow.addView(makeToolBtn("Siguiente") { findNextOccurrence() })
+        findRow.addView(makeToolBtn("Anterior") { findOccurrence(forward = false) })
+        findRow.addView(makeToolBtn("Siguiente") { findOccurrence(forward = true) })
         findRow.addView(makeToolBtn("Cerrar") { findBar.visibility = View.GONE })
         findBar.addView(findRow)
 
@@ -200,12 +201,12 @@ class HiaiEditorActivity : Activity() {
         chkCaseSensitive = CheckBox(this).apply {
             text = "Aa"
             textSize = 11f
-            setTextColor(Color.parseColor("#CFE5DD"))
+            setTextColor(Color.parseColor("#FFFFFF"))
         }
         chkWholeWord = CheckBox(this).apply {
-            text = "Palabra"
+            text = "Palabra completa"
             textSize = 11f
-            setTextColor(Color.parseColor("#CFE5DD"))
+            setTextColor(Color.parseColor("#FFFFFF"))
         }
         optRow.addView(chkCaseSensitive)
         optRow.addView(chkWholeWord)
@@ -398,31 +399,62 @@ class HiaiEditorActivity : Activity() {
         }
     }
 
-    private fun findNextOccurrence() {
+    private fun findOccurrence(forward: Boolean) {
         val query = findInput.text?.toString().orEmpty()
         if (query.isBlank()) return
         val text = editorView.text?.toString().orEmpty()
+        if (text.isEmpty()) return
         val caseSensitive = chkCaseSensitive.isChecked
         val wholeWord = chkWholeWord.isChecked
-        val startFrom = (editorView.selectionEnd.coerceAtLeast(0))
 
-        fun matchAt(idx: Int): Boolean {
-            if (!wholeWord) return true
-            val beforeOk = idx == 0 || !text[idx - 1].isLetterOrDigit()
+        fun isWordChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
+        fun matchAt(idx: Int, strictWord: Boolean): Boolean {
+            if (!strictWord) return true
+            val beforeOk = idx == 0 || !isWordChar(text[idx - 1])
             val endIdx = idx + query.length
-            val afterOk = endIdx >= text.length || !text[endIdx].isLetterOrDigit()
+            val afterOk = endIdx >= text.length || !isWordChar(text[endIdx])
             return beforeOk && afterOk
         }
 
-        var idx = text.indexOf(query, startFrom, ignoreCase = !caseSensitive)
-        while (idx >= 0 && !matchAt(idx)) {
-            idx = text.indexOf(query, idx + 1, ignoreCase = !caseSensitive)
-        }
-        if (idx < 0) {
-            idx = text.indexOf(query, 0, ignoreCase = !caseSensitive)
-            while (idx >= 0 && !matchAt(idx)) {
-                idx = text.indexOf(query, idx + 1, ignoreCase = !caseSensitive)
+        fun searchWithMode(strictWord: Boolean): Int {
+            val anchor = if (lastSearchStart in text.indices && lastSearchQuery == query) {
+                lastSearchStart
+            } else {
+                editorView.selectionStart.coerceIn(0, text.length)
             }
+            if (forward) {
+                val startFrom = (anchor + 1).coerceAtMost(text.length)
+                var idx = text.indexOf(query, startFrom, ignoreCase = !caseSensitive)
+                while (idx >= 0 && !matchAt(idx, strictWord)) {
+                    idx = text.indexOf(query, idx + 1, ignoreCase = !caseSensitive)
+                }
+                if (idx >= 0) return idx
+                idx = text.indexOf(query, 0, ignoreCase = !caseSensitive)
+                while (idx >= 0 && !matchAt(idx, strictWord)) {
+                    idx = text.indexOf(query, idx + 1, ignoreCase = !caseSensitive)
+                }
+                return idx
+            } else {
+                val searchText = if (caseSensitive) text else text.lowercase()
+                val needle = if (caseSensitive) query else query.lowercase()
+                val limit = (anchor - 1).coerceAtMost(text.length - 1)
+                var idx = if (limit >= 0) searchText.lastIndexOf(needle, limit) else -1
+                while (idx >= 0 && !matchAt(idx, strictWord)) {
+                    idx = if (idx > 0) searchText.lastIndexOf(needle, idx - 1) else -1
+                }
+                if (idx >= 0) return idx
+                idx = searchText.lastIndexOf(needle, text.length - 1)
+                while (idx >= 0 && !matchAt(idx, strictWord)) {
+                    idx = if (idx > 0) searchText.lastIndexOf(needle, idx - 1) else -1
+                }
+                return idx
+            }
+        }
+
+        var idx = searchWithMode(wholeWord)
+        if (idx < 0 && wholeWord) {
+            Toast.makeText(this, "Sin palabra completa; mostrando coincidencia parcial", Toast.LENGTH_SHORT).show()
+            idx = searchWithMode(false)
         }
 
         if (idx >= 0) {
@@ -466,10 +498,10 @@ class HiaiEditorActivity : Activity() {
 
     private fun showDotMembersPopup(editable: Editable, dotPos: Int) {
         var start = dotPos - 1
-        while (start >= 0 && (editable[start].isLetterOrDigit() || editable[start] == '_')) {
+        while (start >= 0 && (editable[start].isLetterOrDigit() || editable[start] == '_' || editable[start] == '.')) {
             start--
         }
-        val receiver = editable.subSequence(start + 1, dotPos).toString()
+        val receiver = editable.subSequence(start + 1, dotPos).toString().trimStart('.')
         if (receiver.isBlank()) return
         val members = HiaiMemberCatalog.membersForReceiver(receiver, editable.toString())
         if (members.isEmpty()) return
@@ -640,11 +672,22 @@ class HiaiEditorActivity : Activity() {
     private fun indentCurrentLine(indent: Boolean) {
         val editable = editorView.text as? Editable ?: return
         val raw = editable.toString()
-        val pos = editorView.selectionStart.coerceIn(0, raw.length)
-        val lineStart = raw.lastIndexOf('\n', (pos - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+        val selStart = editorView.selectionStart.coerceIn(0, raw.length)
+        val selEnd = editorView.selectionEnd.coerceIn(0, raw.length)
         if (indent) {
-            editable.insert(lineStart, "    ")
+            if (selStart == selEnd) {
+                editable.insert(selStart, "    ")
+                editorView.setSelection((selStart + 4).coerceAtMost(editable.length))
+            } else {
+                val rangeStart = minOf(selStart, selEnd)
+                val rangeEnd = maxOf(selStart, selEnd)
+                val firstLineStart = raw.lastIndexOf('\n', (rangeStart - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+                val lines = raw.substring(firstLineStart, rangeEnd).split('\n')
+                val indented = lines.joinToString("\n") { "    $it" }
+                editable.replace(firstLineStart, rangeEnd, indented)
+            }
         } else {
+            val lineStart = raw.lastIndexOf('\n', (selStart - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
             val spaces = (0 until 4).takeWhile { lineStart + it < editable.length && editable[lineStart + it] == ' ' }.size
             if (spaces > 0) editable.delete(lineStart, lineStart + spaces)
         }
