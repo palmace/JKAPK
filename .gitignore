@@ -36,3 +36,10 @@ build/
 *.idsig
 local.properties
 .gradle/
+
+# Backups locales y recursos extraídos de AAR
+.bak_scrollbar_*/
+*.bak_*
+*.pre_ai_bak
+*.brace_bak_*
+app/libs/*-extracted/res/
