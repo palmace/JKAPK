@@ -1,7 +1,7 @@
 <table>
   <tr>
-    <td valign="middle" width="96" bgcolor="#0B1613">
-      <img src="app/src/main/res/drawable/logo.png" alt="JKAPK Logo" width="84" />
+    <td valign="middle" align="center" width="148" bgcolor="#0B1613">
+      <img src="app/src/main/res/drawable/logo.png" alt="JKAPK Logo" width="132" />
     </td>
     <td valign="middle">
       <h1 style="margin: 0; border: none;">JKAPK</h1>
@@ -9,6 +9,7 @@
     </td>
   </tr>
 </table>
+
 
 <div align="center">
 
