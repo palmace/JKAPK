@@ -1,10 +1,5 @@
-<table width="100%">
-  <tr>
-    <td align="center" valign="middle" bgcolor="#0078D4">
-      <img src="app/src/main/res/drawable/logo.png" alt="JKAPK Logo" width="220" />
-    </td>
-  </tr>
-</table>
+![JKAPK Header](assets/header-banner.svg)
+
 
 <div align="center">
   <h1>JKAPK</h1>
